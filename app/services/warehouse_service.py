@@ -42,6 +42,7 @@ def _managers_for_warehouse(db: Session, warehouse_id: UUID) -> list[ManagerBrie
         .where(
             UserWarehouse.warehouse_id == warehouse_id,
             Role.code == RoleCode.MANAGER,
+            User.is_active.is_(True),
         )
         .order_by(User.name)
     ).scalars().all()
@@ -119,6 +120,7 @@ def list_warehouses(db: Session, current: CurrentUser) -> WarehouseListResponse:
             .where(
                 UserWarehouse.warehouse_id == wh.id,
                 Role.code == RoleCode.MANAGER,
+                User.is_active.is_(True),
             )
         )
         items.append(
@@ -241,7 +243,7 @@ def assign_user(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Managers can only assign users to their own warehouse.",
             )
-        if payload.role != RoleCode.STAFF:
+        if payload.role is not None and payload.role != RoleCode.STAFF:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Managers can only assign the STAFF role.",
@@ -252,22 +254,16 @@ def assign_user(
             detail="You do not have permission to assign users.",
         )
 
-    if payload.role == RoleCode.ADMIN:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Admin accounts cannot be assigned to a warehouse.",
-        )
-    if payload.role not in (RoleCode.MANAGER, RoleCode.STAFF):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid role. Allowed values are MANAGER and STAFF.",
-        )
-
     user = _resolve_assign_target(db, payload)
     if user.role.code == RoleCode.ADMIN:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Admin accounts cannot be assigned to a warehouse.",
+        )
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot assign an inactive user. Activate them under Users first.",
         )
 
     if (
@@ -276,18 +272,50 @@ def assign_user(
     ):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="This user is already assigned to another warehouse.",
+            detail=(
+                "This user is already assigned to another warehouse. "
+                "Remove them there first, then assign here."
+            ),
         )
 
-    role = db.scalar(select(Role).where(Role.code == payload.role))
+    previous_role = user.role.code
+    already_here = (
+        user.warehouse_assignment is not None
+        and user.warehouse_assignment.warehouse_id == warehouse_id
+    )
+
+    # Role optional: omit → keep STAFF/MANAGER; Managers always assign as STAFF.
+    if current.is_manager:
+        effective_role = RoleCode.STAFF
+    elif payload.role is None:
+        if previous_role in (RoleCode.MANAGER, RoleCode.STAFF):
+            effective_role = previous_role
+        else:
+            effective_role = RoleCode.STAFF
+    else:
+        if payload.role == RoleCode.ADMIN:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Admin accounts cannot be assigned to a warehouse.",
+            )
+        if payload.role not in (RoleCode.MANAGER, RoleCode.STAFF):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid role. Allowed values are MANAGER and STAFF.",
+            )
+        effective_role = payload.role
+
+    role = db.scalar(select(Role).where(Role.code == effective_role))
     if role is None:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="System roles are not configured. Please contact support.",
         )
 
-    user.role_id = role.id
-    db.add(user)
+    role_changed = previous_role != effective_role
+    if role_changed:
+        user.role_id = role.id
+        db.add(user)
 
     if user.warehouse_assignment is None:
         db.add(
@@ -315,14 +343,34 @@ def assign_user(
     )
     assert refreshed is not None
     wh = refreshed.warehouse_assignment.warehouse if refreshed.warehouse_assignment else None
+    code = wh.warehouse_code if wh else warehouse.warehouse_code
+    final_role = refreshed.role.code
+
+    if already_here and role_changed:
+        message = (
+            f"Updated {refreshed.email} on {code}: role changed from "
+            f"{previous_role} to {final_role}."
+        )
+    elif already_here:
+        message = (
+            f"{refreshed.email} is already assigned to {code} as {final_role}."
+        )
+    elif role_changed:
+        message = (
+            f"Assigned {refreshed.email} to {code} as {final_role} "
+            f"(was {previous_role})."
+        )
+    else:
+        message = f"Assigned {refreshed.email} to {code} as {final_role}."
+
     return AssignedUserResponse(
-        message="User assigned successfully.",
+        message=message,
         user={
             "id": str(refreshed.id),
             "email": refreshed.email,
-            "role": refreshed.role.code,
+            "role": final_role,
             "warehouse_id": str(wh.id) if wh else None,
-            "warehouse_code": wh.warehouse_code if wh else None,
+            "warehouse_code": code,
         },
     )
 
@@ -377,12 +425,18 @@ def unassign_user(
     role_label = assignment.user.role.code
     db.delete(assignment)
     db.commit()
-    return MessageResponse(
-        message=(
-            f"{role_label} removed from this warehouse successfully. "
-            "They are no longer assigned to any warehouse."
+    if role_label == RoleCode.MANAGER:
+        message = (
+            f"Manager removed from this warehouse successfully. "
+            f"They keep the MANAGER role with no warehouse until an Admin "
+            f"reassigns them or changes their role under Users."
         )
-    )
+    else:
+        message = (
+            f"{role_label} removed from this warehouse successfully. "
+            f"They are no longer assigned to any warehouse."
+        )
+    return MessageResponse(message=message)
 
 
 def list_warehouse_users(
@@ -402,10 +456,14 @@ def list_warehouse_users(
             detail="You do not have permission to view users for this warehouse.",
         )
 
+    # Active members only; inactive users keep their assignment row but are hidden here.
     users = db.scalars(
         select(User)
         .join(UserWarehouse, UserWarehouse.user_id == User.id)
-        .where(UserWarehouse.warehouse_id == warehouse_id)
+        .where(
+            UserWarehouse.warehouse_id == warehouse_id,
+            User.is_active.is_(True),
+        )
         .options(joinedload(User.role))
         .order_by(User.name)
     ).unique().all()

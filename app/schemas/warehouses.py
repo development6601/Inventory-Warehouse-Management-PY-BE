@@ -48,14 +48,38 @@ class WarehouseListResponse(BaseModel):
 
 
 class AssignUserRequest(BaseModel):
-    role: str = Field(min_length=1, max_length=30)
-    user_id: UUID | None = None
-    email: EmailStr | None = None
+    """Identify the user with exactly one of user_id or email.
+
+    Role is optional: omit to keep the user's current STAFF/MANAGER role
+    (defaults to STAFF when the current role is not assignable).
+    Pass role only when Admin wants to change it. Managers may only use STAFF.
+    """
+
+    role: str | None = Field(
+        default=None,
+        max_length=30,
+        description=(
+            "Optional. Omit to keep the user's existing role (STAFF/MANAGER). "
+            "Send MANAGER or STAFF only when changing role. "
+            "Managers may only assign STAFF."
+        ),
+    )
+    user_id: UUID | None = Field(
+        default=None,
+        description="User UUID (Admin UI). Provide this OR email, not both.",
+    )
+    email: EmailStr | None = Field(
+        default=None,
+        description="User email (e.g. Manager add-by-email). Provide this OR user_id, not both.",
+    )
 
     @field_validator("role")
     @classmethod
-    def normalize_role(cls, value: str) -> str:
-        return value.strip().upper()
+    def normalize_role(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip().upper()
+        return cleaned or None
 
     @model_validator(mode="after")
     def require_user_identity(self) -> AssignUserRequest:

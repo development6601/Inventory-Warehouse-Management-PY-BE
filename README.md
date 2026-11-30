@@ -1,6 +1,6 @@
 # Inventory & Warehouse Management API
 
-FastAPI backend for multi-warehouse inventory: users/roles, warehouses, products, stock movements, alerts, and reports (Module 1 auth & warehouses implemented first).
+FastAPI backend for multi-warehouse inventory: users/roles, warehouses, products, stock movements, alerts, and reports.
 
 ## Stack
 
@@ -8,29 +8,97 @@ FastAPI backend for multi-warehouse inventory: users/roles, warehouses, products
 - PostgreSQL, SQLAlchemy 2, Alembic
 - JWT access/refresh tokens, Argon2 password hashing
 
-## Current status (Modules 1 + 2)
+## Current status
 
-- Auth: register (STAFF), login, refresh, logout, change/forgot/reset password, `/auth/me`
-- Users: Admin create (role + warehouse), list, get, update, activate/deactivate
-- Warehouses: create/list/get/update/status, assign/unassign, list users, managers in detail
-- Products: categories CRUD/status, fixed units (`GET /units`), products CRUD/status, images (URL-only), by-sku lookup
-- RBAC seed: Admin / Manager / Staff permissions (catalog write = Admin)
+### Module 1 — Auth & User Management
+- Register (always STAFF), login, refresh, logout, change/forgot/reset password, `GET`/`PATCH /auth/me`
+- Admin create Manager/Staff with warehouse; list/get/update/activate users
+- Roles: `ADMIN` / `MANAGER` / `STAFF` with seed RBAC permissions
+- One user → at most one warehouse
+
+### Module 2 — Product Management
+- Categories: CRUD + activate/deactivate
+- Units: fixed in code (`G`, `KG`, `L`, `UNIT`) via `GET /units` (no units table)
+- Products: create/update/status/delete, images (URL-only), by-SKU lookup
+- Products are **global catalog** (PDF Way B); SKU unique company-wide
+- Catalog write/delete = Admin; Manager/Staff can list/view
+
+### Module 3 — Warehouse Management
+- Create/list/get/update/status warehouses (auto `W{n}` codes)
+- Assign/unassign users; managers listed on warehouse detail
+- Unique warehouse code and name
+- Warehouse-wise inventory: `GET /api/v1/warehouses/{id}/inventories`
+
+### Module 4 — Inventory Management
+- Live stock in `inventories.current_stock` (per product × warehouse)
+- Stock-in, stock-out, adjustment (signed delta + required reason), multi-product transfer
+- Negative stock blocked with clear “currently available stock” messages
+- Atomic updates with row locks; auto `reference_number`
+
+### Module 5 — Inventory Transaction History
+- Every stock change writes `inventory_transactions` (before/after/delta, who, when, ref)
+- Types: `IN`, `OUT`, `ADJUSTMENT`, `TRANSFER` (transfer legs use direction OUT/IN)
+- List/filter/search/paginate history
 
 Live docs: https://inventory-warehouse-api.onrender.com/docs
+
+Local test UI (`frontend/`, gitignored): Inventory, Transfers, History pages.
+
+## Permissions matrix
+
+Seed source: `app/db/seed_data.py`. **Y** = has permission · **—** = no.
+
+| Permission | Admin | Manager | Staff |
+|------------|:-----:|:-------:|:-----:|
+| user.create | Y | — | — |
+| user.list | Y | — | — |
+| user.view | Y | Y | Y |
+| user.update | Y | — | — |
+| user.activate | Y | — | — |
+| user.assign_warehouse | Y | Y | — |
+| warehouse.create | Y | — | — |
+| warehouse.list | Y | Y | Y |
+| warehouse.view | Y | Y | Y |
+| warehouse.update | Y | — | — |
+| warehouse.status | Y | — | — |
+| warehouse.list_users | Y | Y | — |
+| category.create | Y | — | — |
+| category.list | Y | Y | Y |
+| category.view | Y | Y | Y |
+| category.update | Y | — | — |
+| category.status | Y | — | — |
+| product.create | Y | — | — |
+| product.list | Y | Y | Y |
+| product.view | Y | Y | Y |
+| product.update | Y | — | — |
+| product.status | Y | — | — |
+| product.delete | Y | — | — |
+| unit.list | Y | Y | Y |
+| inventory.list | Y | Y | Y |
+| inventory.view | Y | Y | Y |
+| inventory.stock_in | Y | Y | — |
+| inventory.stock_out | Y | Y | — |
+| inventory.adjust | Y | Y | — |
+| inventory.transfer | Y | Y | — |
+| transaction.list | Y | Y | Y |
+| transaction.view | Y | Y | Y |
+
+**Notes:** Manager/Staff are limited to their assigned warehouse for stock and history. Admin can act on all warehouses. Staff cannot stock-in/out/adjust/transfer.
 
 ## Project structure
 
 ```text
 app/
-  api/v1/          # HTTP routes (auth, users, warehouses, units, categories, products)
-  core/            # config, security (JWT/passwords), deps (permissions)
+  api/v1/          # HTTP routes
+  core/            # config, security, deps
   database/        # engine + session
-  db/seed_data.py  # RBAC catalog
+  db/seed_data.py  # RBAC + sample catalog
   models/          # SQLAlchemy tables
   schemas/         # request/response validation
   services/        # business logic
-  scripts/seed.py  # seed RBAC into DB
+  scripts/seed.py  # seed RBAC + sample data
 alembic/           # migrations
+frontend/          # local test UI only (gitignored)
 ```
 
 ## Setup
@@ -59,7 +127,7 @@ uvicorn app.main:app --reload
 - Swagger: http://127.0.0.1:8000/docs  
 - Health: http://127.0.0.1:8000/health  
 
-Admin bootstrap (if needed): create via your createsuperuser flow or existing `admin@test.com` account.
+Admin bootstrap: use existing `admin@test.com` account (or create Admin manually in DB).
 
 ## Auth notes for clients
 

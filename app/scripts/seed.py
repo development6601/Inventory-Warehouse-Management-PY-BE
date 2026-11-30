@@ -29,7 +29,6 @@ from app.models import (
     ProductImage,
     Role,
     RolePermission,
-    Warehouse,
 )
 
 
@@ -164,27 +163,10 @@ def seed_sample_catalog(db: Session) -> None:
             created_categories += 1
         categories_by_name[item["name"]] = category
 
-    warehouse = db.scalar(
-        select(Warehouse).order_by(Warehouse.warehouse_code.asc()).limit(1)
-    )
-    if warehouse is None:
-        warehouse = Warehouse(
-            warehouse_code="W1",
-            name="Main Warehouse",
-            location="Head Office",
-            is_active=True,
-        )
-        db.add(warehouse)
-        db.flush()
-        print("Sample warehouse created: W1 — Main Warehouse")
-
     created_products = 0
     for item in SAMPLE_PRODUCTS:
         existing = db.scalar(
-            select(Product).where(
-                Product.warehouse_id == warehouse.id,
-                func.lower(Product.sku) == item["sku"].lower(),
-            )
+            select(Product).where(func.lower(Product.sku) == item["sku"].lower())
         )
         if existing is not None:
             continue
@@ -203,7 +185,6 @@ def seed_sample_catalog(db: Session) -> None:
             )
 
         product = Product(
-            warehouse_id=warehouse.id,
             category_id=category.id,
             unit_code=item["unit_code"],
             sku=item["sku"],

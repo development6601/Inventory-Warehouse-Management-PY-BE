@@ -64,7 +64,8 @@ def get_current_user(
     try:
         payload = decode_access_token(credentials.credentials)
         user_id = UUID(payload["sub"])
-    except (PyJWTError, KeyError, ValueError):
+        token_version = int(payload.get("tv", 0))
+    except (PyJWTError, KeyError, ValueError, TypeError):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired access token. Please sign in again.",
@@ -85,6 +86,17 @@ def get_current_user(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Your account is unavailable. Please contact your administrator.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    # Password change/reset bumps token_version; old access JWTs must stop working.
+    if token_version != int(user.token_version or 0):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=(
+                "This session is no longer valid (password was changed). "
+                "Please sign in again."
+            ),
             headers={"WWW-Authenticate": "Bearer"},
         )
 

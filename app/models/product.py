@@ -24,18 +24,11 @@ if TYPE_CHECKING:
     from app.models.category import Category
     from app.models.product_image import ProductImage
     from app.models.user import User
-    from app.models.warehouse import Warehouse
 
 
 class Product(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "products"
 
-    warehouse_id: Mapped[UUID] = mapped_column(
-        Uuid,
-        ForeignKey("warehouses.id", ondelete="RESTRICT"),
-        nullable=False,
-        index=True,
-    )
     category_id: Mapped[UUID] = mapped_column(
         Uuid,
         ForeignKey("categories.id", ondelete="RESTRICT"),
@@ -64,7 +57,6 @@ class Product(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         nullable=True,
     )
 
-    warehouse: Mapped[Warehouse] = relationship()
     category: Mapped[Category] = relationship(back_populates="products")
     created_by: Mapped[User | None] = relationship(foreign_keys=[created_by_id])
     images: Mapped[list[ProductImage]] = relationship(
@@ -75,8 +67,7 @@ class Product(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
     __table_args__ = (
         Index(
-            "uq_products_warehouse_sku_lower",
-            "warehouse_id",
+            "uq_products_sku_lower",
             func.lower(sku),
             unique=True,
         ),

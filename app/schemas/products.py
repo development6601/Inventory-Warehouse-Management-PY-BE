@@ -36,17 +36,24 @@ class ProductImageResponse(BaseModel):
 
 
 class ProductCreateRequest(BaseModel):
+    """Create a global catalog product.
+
+    Category: send **exactly one** of `category_id` or `category_name` (not both).
+    """
+
     sku: str = Field(min_length=1, max_length=100)
     name: str = Field(min_length=1, max_length=255)
     description: str | None = None
-    warehouse_code: str = Field(
-        min_length=1,
-        max_length=30,
-        description="Short warehouse code such as W1, W2, W3",
-        examples=["W1"],
+    category_id: UUID | None = Field(
+        default=None,
+        description="Existing category UUID. Send this **OR** category_name — not both.",
     )
-    category_id: UUID | None = None
-    category_name: str | None = Field(default=None, min_length=1, max_length=150)
+    category_name: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=150,
+        description="Category name (creates if needed). Send this **OR** category_id — not both.",
+    )
     unit_code: ProductUnitCode
     minimum_stock_threshold: Decimal = Field(ge=0, max_digits=14, decimal_places=3)
     price: Decimal | None = Field(default=None, ge=0, max_digits=14, decimal_places=2)
@@ -59,14 +66,6 @@ class ProductCreateRequest(BaseModel):
         cleaned = value.strip()
         if not cleaned:
             raise ValueError("This field is required.")
-        return cleaned
-
-    @field_validator("warehouse_code")
-    @classmethod
-    def normalize_warehouse_code(cls, value: str) -> str:
-        cleaned = value.strip().upper()
-        if not cleaned:
-            raise ValueError("Warehouse code is required.")
         return cleaned
 
     @field_validator("category_name")
@@ -106,11 +105,24 @@ class ProductCreateRequest(BaseModel):
 
 
 class ProductUpdateRequest(BaseModel):
+    """Partial product update.
+
+    If changing category, send **at most one** of `category_id` or `category_name`.
+    """
+
     sku: str | None = Field(default=None, min_length=1, max_length=100)
     name: str | None = Field(default=None, min_length=1, max_length=255)
     description: str | None = None
-    category_id: UUID | None = None
-    category_name: str | None = Field(default=None, min_length=1, max_length=150)
+    category_id: UUID | None = Field(
+        default=None,
+        description="Existing category UUID. Do not send together with category_name.",
+    )
+    category_name: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=150,
+        description="Category name. Do not send together with category_id.",
+    )
     unit_code: ProductUnitCode | None = None
     minimum_stock_threshold: Decimal | None = Field(
         default=None,
@@ -182,8 +194,6 @@ class ProductImagesAddRequest(BaseModel):
 
 class ProductResponse(BaseModel):
     id: UUID
-    warehouse_id: UUID
-    warehouse_code: str
     sku: str
     name: str
     description: str | None
@@ -202,8 +212,6 @@ class ProductResponse(BaseModel):
 
 class ProductListItem(BaseModel):
     id: UUID
-    warehouse_id: UUID
-    warehouse_code: str
     sku: str
     name: str
     category_id: UUID
@@ -227,3 +235,8 @@ class ProductListResponse(BaseModel):
 class ProductImageMutationResponse(BaseModel):
     message: str
     product: ProductResponse
+
+
+class ProductDeleteResponse(BaseModel):
+    message: str
+    id: UUID

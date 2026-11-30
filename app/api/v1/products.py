@@ -10,6 +10,7 @@ from app.core.deps import CurrentUser, require_permission
 from app.database.connection import get_db
 from app.schemas.products import (
     ProductCreateRequest,
+    ProductDeleteResponse,
     ProductImageMutationResponse,
     ProductImagesAddRequest,
     ProductListResponse,
@@ -23,7 +24,16 @@ from app.services import product_service
 router = APIRouter(prefix="/products", tags=["Products"])
 
 
-@router.post("", response_model=ProductResponse, status_code=201)
+@router.post(
+    "",
+    response_model=ProductResponse,
+    status_code=201,
+    summary="Create product",
+    description=(
+        "Creates a global catalog product. "
+        "Category: send **exactly one** of `category_id` or `category_name` (not both)."
+    ),
+)
 def create_product(
     payload: ProductCreateRequest,
     db: Annotated[Session, Depends(get_db)],
@@ -56,18 +66,6 @@ def list_products(
         ProductUnitCode | None,
         Query(description="Filter by unit: G, KG, L, or UNIT."),
     ] = None,
-    warehouse_code: Annotated[
-        str | None,
-        Query(
-            max_length=30,
-            description=(
-                "Filter by warehouse code (W1, W2, …). "
-                "Admin can filter any warehouse. "
-                "Manager/Staff only see their own warehouse."
-            ),
-            examples=["W1"],
-        ),
-    ] = None,
     q: Annotated[
         str | None,
         Query(
@@ -93,7 +91,6 @@ def list_products(
         category_id=category_id,
         category_name=category_name,
         unit_code=unit_code.value if unit_code else None,
-        warehouse_code=warehouse_code,
         q=q,
         page=page,
         page_size=page_size,
@@ -105,20 +102,8 @@ def get_product_by_sku(
     sku: str,
     db: Annotated[Session, Depends(get_db)],
     current: Annotated[CurrentUser, Depends(require_permission("product.view"))],
-    warehouse_code: Annotated[
-        str | None,
-        Query(
-            max_length=30,
-            description="Disambiguate SKU by warehouse code (W1, W2, …).",
-        ),
-    ] = None,
 ):
-    return product_service.get_product_by_sku(
-        db,
-        current,
-        sku,
-        warehouse_code=warehouse_code,
-    )
+    return product_service.get_product_by_sku(db, current, sku)
 
 
 @router.get("/{product_id}", response_model=ProductResponse)
@@ -153,6 +138,15 @@ def set_product_status(
         product_id,
         payload.is_active,
     )
+
+
+@router.delete("/{product_id}", response_model=ProductDeleteResponse)
+def delete_product(
+    product_id: UUID,
+    db: Annotated[Session, Depends(get_db)],
+    current: Annotated[CurrentUser, Depends(require_permission("product.delete"))],
+):
+    return product_service.delete_product(db, current, product_id)
 
 
 @router.post(

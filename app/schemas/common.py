@@ -13,23 +13,10 @@ PASSWORD_PATTERN = re.compile(
     r"^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$"
 )
 
-IMAGE_FILE_PATTERN = re.compile(
-    r"\.(png|jpe?g|gif|webp|bmp|svg)(\?.*)?$",
+# Obvious non-image document pages (light guard only)
+NON_IMAGE_PAGE_PATTERN = re.compile(
+    r"\.(html?|php|aspx?)(/|$|\?)",
     re.IGNORECASE,
-)
-
-# Hosts that serve images even when the path has no file extension
-KNOWN_IMAGE_HOSTS = (
-    "placehold.co",
-    "placekitten.com",
-    "picsum.photos",
-    "i.ibb.co",
-    "ibb.co",
-    "res.cloudinary.com",
-    "images.unsplash.com",
-    "cdn.pixabay.com",
-    "imgur.com",
-    "i.imgur.com",
 )
 
 
@@ -82,38 +69,26 @@ def validate_phone_value(value: str) -> str:
 
 
 def validate_image_url_value(value: str) -> str:
-    """Require a direct image URL (file extension or known image host)."""
+    """Accept any http(s) image/CDN URL (extension optional).
+
+    CDNs like ImageKit often omit .png/.jpg in the path, e.g.
+    https://ik.imagekit.io/.../soft-drink-thumps-up-can
+    """
     cleaned = value.strip()
     if not cleaned.startswith(("http://", "https://")):
         raise ValueError("Image URL must start with http:// or https://")
 
     parsed = urlparse(cleaned)
-    host = (parsed.netloc or "").lower()
-    if host.startswith("www."):
-        host = host[4:]
+    host = (parsed.netloc or "").strip()
+    if not host:
+        raise ValueError("Image URL must include a valid host.")
+
     path = parsed.path or ""
-
-    has_image_ext = bool(
-        IMAGE_FILE_PATTERN.search(path) or IMAGE_FILE_PATTERN.search(cleaned)
-    )
-    known_host = any(
-        host == allowed or host.endswith("." + allowed)
-        for allowed in KNOWN_IMAGE_HOSTS
-    )
-
-    # Reject typical HTML product pages with no image extension
-    if "/products/" in path.lower() and not has_image_ext and not known_host:
+    # Soft reject clear HTML/document pages only — not extension-less CDN paths
+    if NON_IMAGE_PAGE_PATTERN.search(path):
         raise ValueError(
-            "Use a direct image link (ending in .png / .jpg / .webp), "
-            "not a shop or product page URL."
-        )
-
-    if not has_image_ext and not known_host:
-        raise ValueError(
-            "Image URL must end with an image file type "
-            "(.png, .jpg, .jpeg, .webp, .gif) "
-            "or come from a known image host "
-            "(placehold.co, ImgBB, Cloudinary, etc.)."
+            "This looks like a web page URL, not an image. "
+            "Paste a direct image or CDN link."
         )
     return cleaned
 

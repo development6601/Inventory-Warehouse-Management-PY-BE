@@ -27,6 +27,7 @@ def create_access_token(
     user_id: UUID,
     role_code: str,
     warehouse_id: UUID | None = None,
+    token_version: int = 0,
 ) -> str:
     now = datetime.now(timezone.utc)
     expire = now + timedelta(minutes=settings.access_token_expire_minutes)
@@ -34,6 +35,7 @@ def create_access_token(
         "sub": str(user_id),
         "role": role_code,
         "warehouse_id": str(warehouse_id) if warehouse_id else None,
+        "tv": int(token_version),
         "type": "access",
         "iat": now,
         "exp": expire,

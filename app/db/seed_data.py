@@ -158,10 +158,64 @@ PERMISSIONS: list[dict[str, str]] = [
         "description": "Activate or deactivate product",
     },
     {
+        "name": "product.delete",
+        "module": "product",
+        "action": "delete",
+        "description": "Hard-delete product when it has no stock or history",
+    },
+    {
         "name": "unit.list",
         "module": "unit",
         "action": "list",
         "description": "List fixed units of measure",
+    },
+    {
+        "name": "inventory.list",
+        "module": "inventory",
+        "action": "list",
+        "description": "List warehouse stock",
+    },
+    {
+        "name": "inventory.view",
+        "module": "inventory",
+        "action": "view",
+        "description": "View one inventory row",
+    },
+    {
+        "name": "inventory.stock_in",
+        "module": "inventory",
+        "action": "stock_in",
+        "description": "Increase stock (stock-in)",
+    },
+    {
+        "name": "inventory.stock_out",
+        "module": "inventory",
+        "action": "stock_out",
+        "description": "Decrease stock (stock-out)",
+    },
+    {
+        "name": "inventory.adjust",
+        "module": "inventory",
+        "action": "adjust",
+        "description": "Adjust stock with signed delta and required reason",
+    },
+    {
+        "name": "inventory.transfer",
+        "module": "inventory",
+        "action": "transfer",
+        "description": "Transfer stock between warehouses",
+    },
+    {
+        "name": "transaction.list",
+        "module": "transaction",
+        "action": "list",
+        "description": "List inventory transactions",
+    },
+    {
+        "name": "transaction.view",
+        "module": "transaction",
+        "action": "view",
+        "description": "View one inventory transaction",
     },
 ]
 
@@ -179,6 +233,14 @@ ROLE_PERMISSION_MAP: dict[str, list[str]] = {
         "product.list",
         "product.view",
         "unit.list",
+        "inventory.list",
+        "inventory.view",
+        "inventory.stock_in",
+        "inventory.stock_out",
+        "inventory.adjust",
+        "inventory.transfer",
+        "transaction.list",
+        "transaction.view",
     ],
     RoleCode.STAFF: [
         "user.view",
@@ -189,6 +251,10 @@ ROLE_PERMISSION_MAP: dict[str, list[str]] = {
         "product.list",
         "product.view",
         "unit.list",
+        "inventory.list",
+        "inventory.view",
+        "transaction.list",
+        "transaction.view",
     ],
 }
 

@@ -10,6 +10,26 @@ class RoleName:
     STAFF = "Staff"
 
 
+class InventoryTransactionType:
+    """Module 5 transaction types (PDF)."""
+
+    IN = "IN"
+    OUT = "OUT"
+    ADJUSTMENT = "ADJUSTMENT"
+    TRANSFER = "TRANSFER"
+
+    ALL: tuple[str, ...] = (IN, OUT, ADJUSTMENT, TRANSFER)
+
+
+class TransferDirection:
+    """Direction of a TRANSFER leg relative to warehouse_id on the row."""
+
+    OUT = "OUT"
+    IN = "IN"
+
+    ALL: tuple[str, ...] = (OUT, IN)
+
+
 class UnitCode:
     """Fixed product units — source of truth in code (not a DB table)."""
 

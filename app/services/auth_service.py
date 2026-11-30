@@ -74,11 +74,13 @@ def _warehouse_id_for(user: User) -> UUID | None:
 
 
 def _issue_tokens(db: Session, user: User) -> AuthTokenResponse:
+    """Issue access (24h) + new refresh (6 months). Does not rotate refresh on every access refresh."""
     warehouse_id = _warehouse_id_for(user)
     access = create_access_token(
         user_id=user.id,
         role_code=user.role.code,
         warehouse_id=warehouse_id,
+        token_version=int(user.token_version or 0),
     )
     refresh_plain = generate_refresh_token()
     refresh_row = RefreshToken(
@@ -171,10 +173,12 @@ def refresh_access_token(db: Session, refresh_token: str) -> AccessTokenResponse
             detail="Unable to refresh session. Please sign in again.",
         )
 
+    # Only mint a new access token; keep the same refresh for up to 6 months.
     access = create_access_token(
         user_id=user.id,
         role_code=user.role.code,
         warehouse_id=_warehouse_id_for(user),
+        token_version=int(user.token_version or 0),
     )
     return AccessTokenResponse(
         access_token=access,
@@ -200,7 +204,7 @@ def change_password(
     db: Session,
     user: User,
     payload: ChangePasswordRequest,
-) -> MessageResponse:
+) -> AuthTokenResponse:
     if not verify_password(payload.old_password, user.password_hash):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -212,6 +216,8 @@ def change_password(
             detail="New password must be different from your current password.",
         )
     user.password_hash = hash_password(payload.new_password)
+    # Invalidate any stolen access JWTs immediately (without shortening 24h lifetime).
+    user.token_version = int(user.token_version or 0) + 1
     db.add(user)
     db.execute(
         update(RefreshToken)
@@ -222,7 +228,10 @@ def change_password(
         .values(revoked_at=datetime.now(timezone.utc))
     )
     db.commit()
-    return MessageResponse(message="Password changed successfully.")
+    user = _load_user_by_id(db, user.id)
+    assert user is not None
+    # One-time new refresh + access so this browser stays logged in.
+    return _issue_tokens(db, user)
 
 
 def forgot_password(db: Session, email: str) -> ForgotPasswordResponse:
@@ -272,9 +281,19 @@ def reset_password(db: Session, payload: ResetPasswordRequest) -> MessageRespons
         )
 
     user.password_hash = hash_password(payload.new_password)
+    user.token_version = int(user.token_version or 0) + 1
     row.used_at = now
     db.add(user)
     db.add(row)
+    # Invalidate every unused reset token for this user (not only the one just used).
+    db.execute(
+        update(PasswordResetToken)
+        .where(
+            PasswordResetToken.user_id == user.id,
+            PasswordResetToken.used_at.is_(None),
+        )
+        .values(used_at=now)
+    )
     db.execute(
         update(RefreshToken)
         .where(
