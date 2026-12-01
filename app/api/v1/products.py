@@ -30,8 +30,9 @@ router = APIRouter(prefix="/products", tags=["Products"])
     status_code=201,
     summary="Create product",
     description=(
-        "Creates a global catalog product. "
-        "Category: send **exactly one** of `category_id` or `category_name` (not both)."
+        "Creates a company-wide catalog product (SKU unique globally). "
+        "Category: provide **exactly one** of `category_id` or `category_name`. "
+        "At least one image URL is required."
     ),
 )
 def create_product(

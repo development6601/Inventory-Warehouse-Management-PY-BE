@@ -5,7 +5,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
 
-from app.schemas.common import ManagerBrief
+from app.schemas.common import ManagerBrief, validate_email_value
 
 
 class WarehouseCreateRequest(BaseModel):
@@ -66,10 +66,11 @@ class AssignUserRequest(BaseModel):
     )
     user_id: UUID | None = Field(
         default=None,
-        description="User UUID (Admin UI). Provide this OR email, not both.",
+        description="User UUID. Provide this OR email, not both.",
     )
-    email: EmailStr | None = Field(
+    email: str | None = Field(
         default=None,
+        max_length=255,
         description="User email (e.g. Manager add-by-email). Provide this OR user_id, not both.",
     )
 
@@ -80,6 +81,13 @@ class AssignUserRequest(BaseModel):
             return None
         cleaned = value.strip().upper()
         return cleaned or None
+
+    @field_validator("email")
+    @classmethod
+    def email_rules(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return validate_email_value(value)
 
     @model_validator(mode="after")
     def require_user_identity(self) -> AssignUserRequest:

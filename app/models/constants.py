@@ -30,6 +30,15 @@ class TransferDirection:
     ALL: tuple[str, ...] = (OUT, IN)
 
 
+class AlertStatus:
+    """Module 6 low-stock alert lifecycle."""
+
+    ACTIVE = "ACTIVE"
+    RESOLVED = "RESOLVED"
+
+    ALL: tuple[str, ...] = (ACTIVE, RESOLVED)
+
+
 class UnitCode:
     """Fixed product units — source of truth in code (not a DB table)."""
 

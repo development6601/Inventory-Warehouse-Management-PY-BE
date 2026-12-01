@@ -89,14 +89,11 @@ def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    # Password change/reset bumps token_version; old access JWTs must stop working.
+    # token_version bumps on password change/reset and on Admin deactivate.
     if token_version != int(user.token_version or 0):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=(
-                "This session is no longer valid (password was changed). "
-                "Please sign in again."
-            ),
+            detail="This session is no longer valid. Please sign in again.",
             headers={"WWW-Authenticate": "Bearer"},
         )
 

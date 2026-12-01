@@ -61,7 +61,8 @@ def _to_inventory_response(inv: Inventory) -> InventoryResponse:
         warehouse_name=warehouse.name,
         current_stock=inv.current_stock,
         minimum_stock_threshold=threshold,
-        is_low_stock=inv.current_stock < threshold,
+        # Module 6 rule: "reaches or falls below" minimum (== counts as low).
+        is_low_stock=inv.current_stock <= threshold,
         created_at=inv.created_at,
         updated_at=inv.updated_at,
     )
@@ -297,7 +298,7 @@ def list_inventories(
         pattern = f"%{q.strip()}%"
         filters.append(or_(Product.sku.ilike(pattern), Product.name.ilike(pattern)))
     if low_stock_only:
-        filters.append(Inventory.current_stock < Product.minimum_stock_threshold)
+        filters.append(Inventory.current_stock <= Product.minimum_stock_threshold)
 
     count_stmt = (
         select(func.count())
@@ -419,6 +420,10 @@ def stock_in(
         performed_by_id=current.id,
         reason=payload.notes,
     )
+    # Local import avoids circular import with stock_alert_service.
+    from app.services.stock_alert_service import sync_alert_for_inventory
+
+    sync_alert_for_inventory(db, product, warehouse, after)
     db.commit()
 
     refreshed = _load_inventory(db, inv.id)
@@ -476,6 +481,9 @@ def stock_out(
         performed_by_id=current.id,
         reason=payload.notes,
     )
+    from app.services.stock_alert_service import sync_alert_for_inventory
+
+    sync_alert_for_inventory(db, product, warehouse, after)
     db.commit()
 
     refreshed = _load_inventory(db, inv.id)
@@ -551,6 +559,9 @@ def adjust_stock(
         performed_by_id=current.id,
         reason=payload.reason,
     )
+    from app.services.stock_alert_service import sync_alert_for_inventory
+
+    sync_alert_for_inventory(db, product, warehouse, after)
     db.commit()
 
     refreshed = _load_inventory(db, inv.id)
@@ -745,6 +756,11 @@ def create_transfer(
             transfer_id=transfer.id,
             transfer_direction=TransferDirection.IN,
         )
+
+        from app.services.stock_alert_service import sync_alert_for_inventory
+
+        sync_alert_for_inventory(db, product, source, after_src)
+        sync_alert_for_inventory(db, product, dest, after_dest)
 
     db.commit()
 

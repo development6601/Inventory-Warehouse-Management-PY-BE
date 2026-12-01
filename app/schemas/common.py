@@ -5,6 +5,7 @@ from datetime import date, datetime
 from urllib.parse import urlparse
 from uuid import UUID
 
+from email_validator import EmailNotValidError, validate_email
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 
@@ -21,13 +22,59 @@ NON_IMAGE_PAGE_PATTERN = re.compile(
 
 
 def validate_password_value(value: str) -> str:
+    if not (value or "").strip():
+        raise ValueError("Password is required.")
     if not PASSWORD_PATTERN.match(value):
         raise ValueError(
             "Password must be at least 8 characters and include "
             "one uppercase letter, one lowercase letter, one number, "
-            "and one special character"
+            "and one special character."
         )
     return value
+
+
+def validate_email_value(value: str) -> str:
+    """Normalize and validate email format (not uniqueness — that is DB-side).
+
+    Explicit structure checks run first so missing @ / domain / dot get clear
+    messages. Never echoes the submitted value. Returns canonical lowercase.
+    """
+    from app.core.validation_messages import EMAIL_EXAMPLE, email_format_message
+
+    example = f"(example: {EMAIL_EXAMPLE})"
+    cleaned = (value or "").strip()
+    if not cleaned:
+        raise ValueError("Email is required.")
+    if any(ch.isspace() for ch in cleaned):
+        raise ValueError(f"Email cannot contain spaces {example}.")
+
+    at_count = cleaned.count("@")
+    if at_count == 0:
+        raise ValueError(f"Email must include an @ symbol {example}.")
+    if at_count > 1:
+        raise ValueError(f"Email must contain exactly one @ symbol {example}.")
+
+    local, _, domain = cleaned.partition("@")
+    if not local:
+        raise ValueError(f"Email must include a name before the @ symbol {example}.")
+    if not domain:
+        raise ValueError(f"Email must include a domain after the @ symbol {example}.")
+    if "." not in domain:
+        raise ValueError(
+            f"Email domain must include a dot, such as .com {example}."
+        )
+    if domain.startswith(".") or domain.endswith("."):
+        raise ValueError(
+            f"Email domain cannot start or end with a dot {example}."
+        )
+    if ".." in cleaned:
+        raise ValueError("Email cannot contain two dots in a row.")
+
+    try:
+        result = validate_email(cleaned, check_deliverability=False)
+    except EmailNotValidError as exc:
+        raise ValueError(email_format_message(str(exc))) from exc
+    return result.normalized.lower()
 
 
 def validate_phone_value(value: str) -> str:
@@ -76,7 +123,7 @@ def validate_image_url_value(value: str) -> str:
     """
     cleaned = value.strip()
     if not cleaned.startswith(("http://", "https://")):
-        raise ValueError("Image URL must start with http:// or https://")
+        raise ValueError("Image URL must start with http:// or https://.")
 
     parsed = urlparse(cleaned)
     host = (parsed.netloc or "").strip()
@@ -87,8 +134,7 @@ def validate_image_url_value(value: str) -> str:
     # Soft reject clear HTML/document pages only — not extension-less CDN paths
     if NON_IMAGE_PAGE_PATTERN.search(path):
         raise ValueError(
-            "This looks like a web page URL, not an image. "
-            "Paste a direct image or CDN link."
+            "Image URL must point to an image or CDN file, not a web page."
         )
     return cleaned
 

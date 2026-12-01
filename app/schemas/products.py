@@ -38,7 +38,7 @@ class ProductImageResponse(BaseModel):
 class ProductCreateRequest(BaseModel):
     """Create a global catalog product.
 
-    Category: send **exactly one** of `category_id` or `category_name` (not both).
+    Category: provide **exactly one** of `category_id` or `category_name`.
     """
 
     sku: str = Field(min_length=1, max_length=100)
@@ -46,13 +46,19 @@ class ProductCreateRequest(BaseModel):
     description: str | None = None
     category_id: UUID | None = Field(
         default=None,
-        description="Existing category UUID. Send this **OR** category_name — not both.",
+        description=(
+            "Existing category UUID. Provide **either** `category_id` **or** "
+            "`category_name` — not both."
+        ),
     )
     category_name: str | None = Field(
         default=None,
         min_length=1,
         max_length=150,
-        description="Category name (creates if needed). Send this **OR** category_id — not both.",
+        description=(
+            "Category name (creates if missing, when allowed). Provide **either** "
+            "`category_name` **or** `category_id` — not both."
+        ),
     )
     unit_code: ProductUnitCode
     minimum_stock_threshold: Decimal = Field(ge=0, max_digits=14, decimal_places=3)
@@ -105,23 +111,20 @@ class ProductCreateRequest(BaseModel):
 
 
 class ProductUpdateRequest(BaseModel):
-    """Partial product update.
-
-    If changing category, send **at most one** of `category_id` or `category_name`.
-    """
+    """Partial product update. If changing category, send only one of category_id or category_name."""
 
     sku: str | None = Field(default=None, min_length=1, max_length=100)
     name: str | None = Field(default=None, min_length=1, max_length=255)
     description: str | None = None
     category_id: UUID | None = Field(
         default=None,
-        description="Existing category UUID. Do not send together with category_name.",
+        description="Optional. If set, do not also send category_name.",
     )
     category_name: str | None = Field(
         default=None,
         min_length=1,
         max_length=150,
-        description="Category name. Do not send together with category_id.",
+        description="Optional. If set, do not also send category_id.",
     )
     unit_code: ProductUnitCode | None = None
     minimum_stock_threshold: Decimal | None = Field(

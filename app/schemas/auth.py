@@ -1,16 +1,26 @@
 from __future__ import annotations
 
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import BaseModel, Field, field_validator
 
-from app.schemas.common import validate_password_value, validate_phone_value
+from app.schemas.common import (
+    validate_email_value,
+    validate_password_value,
+    validate_phone_value,
+)
 
 
 class RegisterRequest(BaseModel):
     name: str = Field(min_length=1, max_length=150)
-    email: EmailStr
+    # Length/format owned by validate_email_value (clear @ / domain messages)
+    email: str = Field(max_length=255)
     phone: str = Field(min_length=7, max_length=20)
     password: str
     address: str | None = None
+
+    @field_validator("email")
+    @classmethod
+    def email_rules(cls, value: str) -> str:
+        return validate_email_value(value)
 
     @field_validator("password")
     @classmethod
@@ -29,8 +39,20 @@ class RegisterRequest(BaseModel):
 
 
 class LoginRequest(BaseModel):
-    email: EmailStr
-    password: str
+    email: str = Field(max_length=255)
+    password: str = Field(min_length=1)
+
+    @field_validator("email")
+    @classmethod
+    def email_rules(cls, value: str) -> str:
+        return validate_email_value(value)
+
+    @field_validator("password")
+    @classmethod
+    def password_present(cls, value: str) -> str:
+        if not (value or "").strip():
+            raise ValueError("Password is required.")
+        return value
 
 
 class RefreshRequest(BaseModel):
@@ -52,7 +74,12 @@ class ChangePasswordRequest(BaseModel):
 
 
 class ForgotPasswordRequest(BaseModel):
-    email: EmailStr
+    email: str = Field(max_length=255)
+
+    @field_validator("email")
+    @classmethod
+    def email_rules(cls, value: str) -> str:
+        return validate_email_value(value)
 
 
 class ResetPasswordRequest(BaseModel):

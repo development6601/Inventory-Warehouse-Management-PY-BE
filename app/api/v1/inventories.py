@@ -29,9 +29,9 @@ router = APIRouter(prefix="/inventories", tags=["Inventory"])
 # Static paths (transfers, stock-in, …) are registered before /{inventory_id}
 # so FastAPI does not treat those segments as UUIDs.
 
-_PRODUCT_ID_OR_SKU = (
+_PRODUCT_XOR = (
     "Identify the product with **exactly one** of `product_id` or `sku` "
-    "(not both, and at least one is required)."
+    "(not both, not neither)."
 )
 
 
@@ -42,23 +42,32 @@ _PRODUCT_ID_OR_SKU = (
     description=(
         "Paginated stock rows (product × warehouse). "
         "Optional filters: warehouse_code, product_id, sku, q, low_stock_only. "
-        "product_id and sku filters are independent optional filters (not XOR)."
+        "Filters may be combined; they are not exclusive."
     ),
 )
 def list_inventories(
     db: Annotated[Session, Depends(get_db)],
     current: Annotated[CurrentUser, Depends(require_permission("inventory.list"))],
-    warehouse_code: Annotated[str | None, Query(max_length=30)] = None,
+    warehouse_code: Annotated[
+        str | None,
+        Query(max_length=30, description="Filter by warehouse code (e.g. W1)."),
+    ] = None,
     product_id: Annotated[
         UUID | None,
         Query(description="Optional filter by product UUID."),
     ] = None,
     sku: Annotated[
         str | None,
-        Query(max_length=100, description="Optional filter by exact SKU."),
+        Query(max_length=100, description="Optional filter by product SKU."),
     ] = None,
-    q: Annotated[str | None, Query(max_length=255)] = None,
-    low_stock_only: Annotated[bool | None, Query()] = None,
+    q: Annotated[
+        str | None,
+        Query(max_length=255, description="Search SKU or product name."),
+    ] = None,
+    low_stock_only: Annotated[
+        bool | None,
+        Query(description="If true, only rows at or below minimum threshold."),
+    ] = None,
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
 ):
@@ -79,6 +88,7 @@ def list_inventories(
     "/transfers",
     response_model=StockTransferListResponse,
     summary="List stock transfers",
+    description="Paginated transfer documents (who, optional why, item count).",
 )
 def list_transfers(
     db: Annotated[Session, Depends(get_db)],
@@ -110,9 +120,9 @@ def list_transfers(
     status_code=201,
     summary="Create stock transfer",
     description=(
-        "Move stock from source to destination warehouse. "
-        + _PRODUCT_ID_OR_SKU
-        + " Apply that rule on **each** item in `items`."
+        "Move stock from source warehouse to destination (one or more products). "
+        f"For **each** item: {_PRODUCT_XOR} "
+        "Manager may only transfer *from* their assigned warehouse."
     ),
 )
 def create_transfer(
@@ -126,7 +136,8 @@ def create_transfer(
 @router.get(
     "/transfers/{transfer_id}",
     response_model=StockTransferResponse,
-    summary="Get transfer detail",
+    summary="Get stock transfer",
+    description="Transfer detail including product lines.",
 )
 def get_transfer(
     transfer_id: UUID,
@@ -141,7 +152,12 @@ def get_transfer(
     response_model=StockMutationResponse,
     status_code=201,
     summary="Stock-in",
-    description="Receive goods (increase stock). " + _PRODUCT_ID_OR_SKU,
+    description=(
+        "Receive goods into a warehouse (increases current_stock, writes history IN). "
+        f"{_PRODUCT_XOR} "
+        "Example body with SKU only: "
+        '`{"warehouse_code":"W1","sku":"RICE-1KG","quantity":10}`.'
+    ),
 )
 def stock_in(
     payload: StockInRequest,
@@ -155,7 +171,11 @@ def stock_in(
     "/stock-out",
     response_model=StockMutationResponse,
     summary="Stock-out",
-    description="Issue/consume goods (decrease stock). " + _PRODUCT_ID_OR_SKU,
+    description=(
+        "Issue/consume stock (decreases current_stock, writes history OUT). "
+        f"{_PRODUCT_XOR} "
+        "Fails with 409 if available stock is insufficient."
+    ),
 )
 def stock_out(
     payload: StockOutRequest,
@@ -170,7 +190,9 @@ def stock_out(
     response_model=StockMutationResponse,
     summary="Stock adjustment",
     description=(
-        "Signed delta correction; `reason` is required. " + _PRODUCT_ID_OR_SKU
+        "Signed correction to on-hand stock (`quantity_delta` must not be 0; "
+        "`reason` is required). "
+        f"{_PRODUCT_XOR}"
     ),
 )
 def adjust_stock(
@@ -185,6 +207,7 @@ def adjust_stock(
     "/{inventory_id}",
     response_model=InventoryResponse,
     summary="Get inventory row",
+    description="Single product × warehouse stock row by inventory id.",
 )
 def get_inventory(
     inventory_id: UUID,

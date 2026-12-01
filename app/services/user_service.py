@@ -1,15 +1,15 @@
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, timezone
 from uuid import UUID
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.deps import CurrentUser
 from app.core.security import hash_password
-from app.models import Role, User, UserWarehouse, Warehouse
+from app.models import RefreshToken, Role, User, UserWarehouse, Warehouse
 from app.models.constants import RoleCode
 from app.schemas.users import (
     AdminCreateUserRequest,
@@ -256,6 +256,19 @@ def set_user_status(
         )
 
     user.is_active = is_active
+    # Deactivate: kill this user's sessions only (not other accounts).
+    # - bump token_version → existing access JWTs fail immediately
+    # - revoke refresh tokens → reactivation cannot reuse an old refresh
+    if not is_active:
+        user.token_version = int(user.token_version or 0) + 1
+        db.execute(
+            update(RefreshToken)
+            .where(
+                RefreshToken.user_id == user.id,
+                RefreshToken.revoked_at.is_(None),
+            )
+            .values(revoked_at=datetime.now(timezone.utc))
+        )
     db.add(user)
     db.commit()
     return UserStatusResponse(

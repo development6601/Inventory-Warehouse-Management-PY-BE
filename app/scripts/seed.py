@@ -24,12 +24,17 @@ from app.db.seed_data import (
 )
 from app.models import (
     Category,
+    Inventory,
     Permission,
     Product,
     ProductImage,
     Role,
     RolePermission,
+    StockAlert,
+    Warehouse,
 )
+from app.models.constants import AlertStatus
+from app.models.mixins import utc_now
 
 
 def _upsert_roles(db: Session) -> dict[str, Role]:
@@ -219,6 +224,63 @@ def seed_sample_catalog(db: Session) -> None:
     )
 
 
+def backfill_active_low_stock_alerts(db: Session) -> None:
+    """Create ACTIVE alerts for current low-stock rows that have none yet.
+
+    Low rule (locked): current_stock <= product.minimum_stock_threshold.
+    Only active products and active warehouses. Idempotent.
+    """
+    rows = db.execute(
+        select(
+            Inventory.product_id,
+            Inventory.warehouse_id,
+            Inventory.current_stock,
+            Product.minimum_stock_threshold,
+        )
+        .join(Product, Product.id == Inventory.product_id)
+        .join(Warehouse, Warehouse.id == Inventory.warehouse_id)
+        .where(
+            Product.is_active.is_(True),
+            Warehouse.is_active.is_(True),
+            Inventory.current_stock <= Product.minimum_stock_threshold,
+        )
+    ).all()
+
+    created = 0
+    for product_id, warehouse_id, current_stock, minimum in rows:
+        existing = db.scalar(
+            select(StockAlert.id).where(
+                StockAlert.product_id == product_id,
+                StockAlert.warehouse_id == warehouse_id,
+                StockAlert.status == AlertStatus.ACTIVE,
+            )
+        )
+        if existing is not None:
+            continue
+        now = utc_now()
+        db.add(
+            StockAlert(
+                product_id=product_id,
+                warehouse_id=warehouse_id,
+                current_quantity=current_stock,
+                minimum_stock_threshold=minimum,
+                status=AlertStatus.ACTIVE,
+                triggered_at=now,
+                resolved_at=None,
+            )
+        )
+        created += 1
+
+    db.commit()
+    active_total = db.scalar(
+        select(func.count())
+        .select_from(StockAlert)
+        .where(StockAlert.status == AlertStatus.ACTIVE)
+    )
+    print(f"Low-stock ACTIVE alerts created this run: {created}")
+    print(f"ACTIVE alerts total: {active_total}")
+
+
 def main() -> None:
     db = SessionLocal()
     try:
@@ -226,6 +288,8 @@ def main() -> None:
         print("RBAC seed completed (no admin user created).")
         seed_sample_catalog(db)
         print("Sample catalog seed completed.")
+        backfill_active_low_stock_alerts(db)
+        print("Low-stock alert backfill completed.")
     except Exception:
         db.rollback()
         raise

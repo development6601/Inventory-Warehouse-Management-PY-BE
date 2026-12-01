@@ -235,7 +235,14 @@ def change_password(
 
 
 def forgot_password(db: Session, email: str) -> ForgotPasswordResponse:
-    """Same message whether or not the email exists (no 404 enumeration)."""
+    """Same message whether or not the email exists (no 404 enumeration).
+
+    Always returns `reset_token` in JSON when the account exists (Swagger / API clients).
+    If SMTP env is set later, email is sent as a best-effort extra — the token stays
+    in the response so the existing reset flow keeps working.
+    """
+    from app.services.email_service import EmailSendError, send_password_reset_email
+
     generic_message = (
         "If an account exists for this email, a password reset token has been generated."
     )
@@ -252,7 +259,14 @@ def forgot_password(db: Session, email: str) -> ForgotPasswordResponse:
     )
     db.add(row)
     db.commit()
-    # Dev-friendly: include token when user exists so Swagger testing works.
+
+    # Optional mail later: never blocks or hides the JSON token for now.
+    if settings.smtp_configured:
+        try:
+            send_password_reset_email(to_email=user.email, reset_token=plain)
+        except EmailSendError:
+            pass
+
     return ForgotPasswordResponse(
         message=generic_message,
         reset_token=plain,

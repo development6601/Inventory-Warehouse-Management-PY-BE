@@ -2,6 +2,7 @@ from app.database.base import Base
 from app.models.audit_log import AuditLog
 from app.models.category import Category
 from app.models.constants import (
+    AlertStatus,
     InventoryTransactionType,
     RoleCode,
     RoleName,
@@ -17,12 +18,14 @@ from app.models.product_image import ProductImage
 from app.models.refresh_token import RefreshToken
 from app.models.role import Role
 from app.models.role_permission import RolePermission
+from app.models.stock_alert import StockAlert
 from app.models.stock_transfer import StockTransfer, StockTransferItem
 from app.models.user import User
 from app.models.user_warehouse import UserWarehouse
 from app.models.warehouse import Warehouse
 
 __all__ = [
+    "AlertStatus",
     "Base",
     "AuditLog",
     "Category",
@@ -38,6 +41,7 @@ __all__ = [
     "RoleCode",
     "RoleName",
     "RolePermission",
+    "StockAlert",
     "StockTransfer",
     "StockTransferItem",
     "TransferDirection",

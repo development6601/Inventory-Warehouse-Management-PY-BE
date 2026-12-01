@@ -217,6 +217,54 @@ PERMISSIONS: list[dict[str, str]] = [
         "action": "view",
         "description": "View one inventory transaction",
     },
+    {
+        "name": "alert.list",
+        "module": "alert",
+        "action": "list",
+        "description": "List low-stock alerts",
+    },
+    {
+        "name": "alert.view",
+        "module": "alert",
+        "action": "view",
+        "description": "View one low-stock alert",
+    },
+    {
+        "name": "report.summary",
+        "module": "report",
+        "action": "summary",
+        "description": "Dashboard totals report",
+    },
+    {
+        "name": "report.valuation",
+        "module": "report",
+        "action": "valuation",
+        "description": "Current stock valuation report",
+    },
+    {
+        "name": "report.low_stock",
+        "module": "report",
+        "action": "low_stock",
+        "description": "Low-stock product report",
+    },
+    {
+        "name": "report.warehouse_stock",
+        "module": "report",
+        "action": "warehouse_stock",
+        "description": "Warehouse-wise stock report",
+    },
+    {
+        "name": "report.movements",
+        "module": "report",
+        "action": "movements",
+        "description": "Stock movement report with date filters",
+    },
+    {
+        "name": "permission.manage",
+        "module": "permission",
+        "action": "manage",
+        "description": "List catalog and assign/remove permissions on roles",
+    },
 ]
 
 # Role code -> permission names
@@ -241,6 +289,8 @@ ROLE_PERMISSION_MAP: dict[str, list[str]] = {
         "inventory.transfer",
         "transaction.list",
         "transaction.view",
+        "alert.list",
+        "alert.view",
     ],
     RoleCode.STAFF: [
         "user.view",

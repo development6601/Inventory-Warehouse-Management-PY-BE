@@ -4,7 +4,15 @@ from datetime import datetime
 from decimal import Decimal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+_PRODUCT_ID_DESC = (
+    "Product UUID. Provide **either** `product_id` **or** `sku` — not both, not neither."
+)
+_SKU_DESC = (
+    "Product SKU (e.g. RICE-1KG). Provide **either** `sku` **or** `product_id` — "
+    "not both, not neither."
+)
 
 
 class InventoryResponse(BaseModel):
@@ -40,47 +48,35 @@ class StockMutationResponse(BaseModel):
 class StockInRequest(BaseModel):
     """Receive stock into a warehouse.
 
-    Identify the product with **exactly one** of `product_id` or `sku` (not both).
+    Identify the product with **exactly one** of `product_id` or `sku`.
     """
-
-    model_config = ConfigDict(
-        json_schema_extra={
-            "examples": [
-                {
-                    "warehouse_code": "W1",
-                    "sku": "RICE-1KG",
-                    "quantity": "25.000",
-                    "notes": "PO-1001 delivery",
-                },
-                {
-                    "warehouse_code": "W1",
-                    "product_id": "00000000-0000-0000-0000-000000000001",
-                    "quantity": "10.000",
-                    "notes": None,
-                },
-            ]
-        }
-    )
 
     warehouse_code: str = Field(
         min_length=1,
         max_length=30,
-        description="Warehouse short code, e.g. W1.",
+        description="Warehouse code (e.g. W1).",
+        examples=["W1"],
     )
     product_id: UUID | None = Field(
         default=None,
-        description="Product UUID. Send this **OR** sku — not both.",
+        description=_PRODUCT_ID_DESC,
     )
     sku: str | None = Field(
         default=None,
         min_length=1,
         max_length=100,
-        description="Product SKU. Send this **OR** product_id — not both.",
+        description=_SKU_DESC,
+        examples=["RICE-1KG"],
     )
-    quantity: Decimal = Field(gt=0, max_digits=14, decimal_places=3)
+    quantity: Decimal = Field(
+        gt=0,
+        max_digits=14,
+        decimal_places=3,
+        description="Quantity to add (must be > 0).",
+    )
     notes: str | None = Field(
         default=None,
-        description="Optional note (stored on the IN history row).",
+        description="Optional note (stored on the history row).",
     )
 
     @field_validator("warehouse_code")
@@ -112,74 +108,51 @@ class StockInRequest(BaseModel):
     @model_validator(mode="after")
     def require_product_identity(self) -> StockInRequest:
         if self.product_id is None and self.sku is None:
-            raise ValueError("Either product_id or sku is required (exactly one).")
+            raise ValueError("Either product_id or sku is required (provide only one).")
         if self.product_id is not None and self.sku is not None:
-            raise ValueError("Provide only one of product_id or sku — not both.")
+            raise ValueError("Provide only one of product_id or sku, not both.")
         return self
 
 
 class StockOutRequest(StockInRequest):
     """Issue/consume stock from a warehouse.
 
-    Identify the product with **exactly one** of `product_id` or `sku` (not both).
+    Identify the product with **exactly one** of `product_id` or `sku`.
     """
-
-    model_config = ConfigDict(
-        json_schema_extra={
-            "examples": [
-                {
-                    "warehouse_code": "W1",
-                    "sku": "RICE-1KG",
-                    "quantity": "2.000",
-                    "notes": "Kitchen issue",
-                }
-            ]
-        }
-    )
 
 
 class StockAdjustRequest(BaseModel):
-    """Signed stock correction. `reason` is required.
+    """Signed stock adjustment (correction). Reason is required.
 
-    Identify the product with **exactly one** of `product_id` or `sku` (not both).
+    Identify the product with **exactly one** of `product_id` or `sku`.
     """
-
-    model_config = ConfigDict(
-        json_schema_extra={
-            "examples": [
-                {
-                    "warehouse_code": "W1",
-                    "sku": "RICE-1KG",
-                    "quantity_delta": "-1.500",
-                    "reason": "Damaged bag — write-off",
-                }
-            ]
-        }
-    )
 
     warehouse_code: str = Field(
         min_length=1,
         max_length=30,
-        description="Warehouse short code, e.g. W1.",
+        description="Warehouse code (e.g. W1).",
+        examples=["W1"],
     )
     product_id: UUID | None = Field(
         default=None,
-        description="Product UUID. Send this **OR** sku — not both.",
+        description=_PRODUCT_ID_DESC,
     )
     sku: str | None = Field(
         default=None,
         min_length=1,
         max_length=100,
-        description="Product SKU. Send this **OR** product_id — not both.",
+        description=_SKU_DESC,
+        examples=["RICE-1KG"],
     )
     quantity_delta: Decimal = Field(
         max_digits=14,
         decimal_places=3,
         description="Signed change (+ add / − remove). Must not be zero.",
+        examples=["-2.5"],
     )
     reason: str = Field(
         min_length=1,
-        description="Required explanation for the adjustment.",
+        description="Required reason for the adjustment (e.g. damaged, count correction).",
     )
 
     @field_validator("warehouse_code")
@@ -211,9 +184,9 @@ class StockAdjustRequest(BaseModel):
     @model_validator(mode="after")
     def validate_adjust(self) -> StockAdjustRequest:
         if self.product_id is None and self.sku is None:
-            raise ValueError("Either product_id or sku is required (exactly one).")
+            raise ValueError("Either product_id or sku is required (provide only one).")
         if self.product_id is not None and self.sku is not None:
-            raise ValueError("Provide only one of product_id or sku — not both.")
+            raise ValueError("Provide only one of product_id or sku, not both.")
         if self.quantity_delta == 0:
             raise ValueError("quantity_delta must not be zero.")
         return self
@@ -222,32 +195,26 @@ class StockAdjustRequest(BaseModel):
 class TransferItemRequest(BaseModel):
     """One product line on a transfer.
 
-    Identify the product with **exactly one** of `product_id` or `sku` (not both).
+    Identify the product with **exactly one** of `product_id` or `sku`.
     """
-
-    model_config = ConfigDict(
-        json_schema_extra={
-            "examples": [
-                {"sku": "RICE-1KG", "quantity": "5.000"},
-                {
-                    "product_id": "00000000-0000-0000-0000-000000000001",
-                    "quantity": "3.000",
-                },
-            ]
-        }
-    )
 
     product_id: UUID | None = Field(
         default=None,
-        description="Product UUID. Send this **OR** sku — not both.",
+        description=_PRODUCT_ID_DESC,
     )
     sku: str | None = Field(
         default=None,
         min_length=1,
         max_length=100,
-        description="Product SKU. Send this **OR** product_id — not both.",
+        description=_SKU_DESC,
+        examples=["RICE-1KG"],
     )
-    quantity: Decimal = Field(gt=0, max_digits=14, decimal_places=3)
+    quantity: Decimal = Field(
+        gt=0,
+        max_digits=14,
+        decimal_places=3,
+        description="Quantity to move (must be > 0).",
+    )
 
     @field_validator("sku")
     @classmethod
@@ -263,43 +230,38 @@ class TransferItemRequest(BaseModel):
     def require_product_identity(self) -> TransferItemRequest:
         if self.product_id is None and self.sku is None:
             raise ValueError(
-                "Either product_id or sku is required for each item (exactly one)."
+                "Either product_id or sku is required for each item (provide only one)."
             )
         if self.product_id is not None and self.sku is not None:
-            raise ValueError(
-                "Provide only one of product_id or sku per item — not both."
-            )
+            raise ValueError("Provide only one of product_id or sku per item, not both.")
         return self
 
 
 class StockTransferCreateRequest(BaseModel):
     """Move stock between warehouses (one or more product lines).
 
-    Each item must use **exactly one** of `product_id` or `sku`.
+    For each item, send **exactly one** of `product_id` or `sku`.
     """
 
-    model_config = ConfigDict(
-        json_schema_extra={
-            "examples": [
-                {
-                    "source_warehouse_code": "W1",
-                    "destination_warehouse_code": "W2",
-                    "reason": "Rebalance",
-                    "items": [{"sku": "RICE-1KG", "quantity": "5.000"}],
-                }
-            ]
-        }
+    source_warehouse_code: str = Field(
+        min_length=1,
+        max_length=30,
+        description="From warehouse code.",
+        examples=["W1"],
     )
-
-    source_warehouse_code: str = Field(min_length=1, max_length=30)
-    destination_warehouse_code: str = Field(min_length=1, max_length=30)
+    destination_warehouse_code: str = Field(
+        min_length=1,
+        max_length=30,
+        description="To warehouse code (must differ from source).",
+        examples=["W2"],
+    )
     reason: str | None = Field(
         default=None,
-        description="Optional why for the transfer (stored with who).",
+        description="Optional why (who is taken from the logged-in user).",
     )
     items: list[TransferItemRequest] = Field(
         min_length=1,
-        description="Product lines. Each line: product_id OR sku (exactly one).",
+        description="Product lines. Each line: product_id OR sku + quantity.",
     )
 
     @field_validator("source_warehouse_code", "destination_warehouse_code")

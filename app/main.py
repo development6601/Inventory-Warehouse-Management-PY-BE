@@ -27,40 +27,21 @@ app.add_middleware(
 app.include_router(api_router)
 
 
-def _clean_validation_message(message: str) -> str:
-    prefixes = ("Value error, ", "Assertion failed, ")
-    for prefix in prefixes:
-        if message.startswith(prefix):
-            return message[len(prefix) :]
-    return message
-
-
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(
     _request: Request,
     exc: RequestValidationError,
 ) -> JSONResponse:
-    """Return clear field messages instead of raw Pydantic dumps."""
-    errors: list[dict[str, str]] = []
-    for err in exc.errors():
-        loc = err.get("loc", ())
-        field = ".".join(str(part) for part in loc if part not in ("body", "query", "path"))
-        message = _clean_validation_message(str(err.get("msg", "Invalid value")))
-        errors.append(
-            {
-                "field": field or "request",
-                "message": message,
-            }
-        )
+    """Field messages for Swagger and clients. Never echo the submitted value."""
+    from app.core.validation_messages import (
+        public_validation_detail,
+        public_validation_errors,
+    )
 
-    if len(errors) == 1:
-        detail = errors[0]["message"]
-    else:
-        detail = "Request validation failed. Please check the highlighted fields."
-
+    errors = public_validation_errors(exc.errors())
     return JSONResponse(
         status_code=422,
-        content={"detail": detail, "errors": errors},
+        content={"detail": public_validation_detail(errors), "errors": errors},
     )
 
 

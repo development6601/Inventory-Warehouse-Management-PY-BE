@@ -7,6 +7,7 @@ from pydantic import BaseModel, EmailStr, Field, field_validator, model_validato
 
 from app.schemas.common import (
     UserPublic,
+    validate_email_value,
     validate_password_value,
     validate_phone_value,
 )
@@ -14,7 +15,7 @@ from app.schemas.common import (
 
 class AdminCreateUserRequest(BaseModel):
     name: str = Field(min_length=1, max_length=150)
-    email: EmailStr
+    email: str = Field(max_length=255)
     phone: str = Field(min_length=7, max_length=20)
     password: str
     # Validated in service so ADMIN gets a clear 400 (not raw schema 422)
@@ -27,6 +28,11 @@ class AdminCreateUserRequest(BaseModel):
     )
     joining_date: date | None = None
     address: str | None = None
+
+    @field_validator("email")
+    @classmethod
+    def email_rules(cls, value: str) -> str:
+        return validate_email_value(value)
 
     @field_validator("password")
     @classmethod

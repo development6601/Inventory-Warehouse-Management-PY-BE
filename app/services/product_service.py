@@ -402,8 +402,10 @@ def update_product(
             new_unit,
         )
         product.unit_code = new_unit
+    threshold_changed = False
     if "minimum_stock_threshold" in data and data["minimum_stock_threshold"] is not None:
         product.minimum_stock_threshold = data["minimum_stock_threshold"]
+        threshold_changed = True
     if "price" in data:
         product.price = data["price"]
 
@@ -417,6 +419,12 @@ def update_product(
         product.category_id = category.id
 
     db.add(product)
+    db.flush()
+    # Raising/lowering minimum can open or auto-resolve alerts with no stock move.
+    if threshold_changed:
+        from app.services.stock_alert_service import sync_alerts_for_product_threshold
+
+        sync_alerts_for_product_threshold(db, product)
     db.commit()
     return _to_product_response(_get_product_or_404(db, product_id))
 
