@@ -15,15 +15,14 @@ class Settings(BaseSettings):
     password_reset_expire_minutes: int = 60
     jwt_algorithm: str = "HS256"
 
-    # Optional thin SMTP for forgot-password only (not a notification platform).
-    # When smtp_host + smtp_from are set, reset tokens are emailed and omitted from JSON.
+    # SMTP for forgot-password (required for that flow). Token is emailed as a link only.
     smtp_host: str | None = None
     smtp_port: int = 587
     smtp_user: str | None = None
     smtp_password: str | None = None
     smtp_from: str | None = None
     smtp_use_tls: bool = True
-    # If set, email includes a link: {base}?token=... ; otherwise the raw token is emailed.
+    # Frontend reset page base; email link is {base}?token=...
     password_reset_base_url: str | None = None
 
     model_config = SettingsConfigDict(

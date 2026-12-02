@@ -41,7 +41,6 @@ class LowStockReportItem(BaseModel):
     warehouse_code: str
     current_stock: Decimal
     minimum_stock_threshold: Decimal
-    is_low_stock: bool
     active_alert_id: UUID | None
 
 
@@ -64,7 +63,6 @@ class WarehouseStockLineItem(BaseModel):
 class WarehouseStockGroup(BaseModel):
     warehouse_code: str
     warehouse_name: str
-    product_lines: int
     items: list[WarehouseStockLineItem]
 
 

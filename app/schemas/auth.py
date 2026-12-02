@@ -68,5 +68,3 @@ class ResetPasswordRequest(BaseModel):
 
 class ForgotPasswordResponse(BaseModel):
     message: str
-    reset_token: str | None = None
-    expires_in_minutes: int | None = None

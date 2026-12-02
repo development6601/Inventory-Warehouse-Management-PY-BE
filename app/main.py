@@ -1,13 +1,20 @@
+from pathlib import Path
+
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from slowapi import _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.v1 import api_router
 from app.core.config import settings
+from app.core.rate_limit import limiter
 from app.database.connection import engine
+
+_RESET_PAGE = Path(__file__).resolve().parent / "static" / "reset_password.html"
 
 app = FastAPI(
     title=settings.app_name,
@@ -25,8 +32,10 @@ app = FastAPI(
         },
     ],
 )
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
-# Local HTML UI may run on any localhost port (Live Server, http.server, etc.)
+# Allow browser clients on localhost / loopback (any port) during local API testing.
 app.add_middleware(
     CORSMiddleware,
     allow_origin_regex=r"https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?",
@@ -63,6 +72,19 @@ def root():
         "environment": settings.app_env,
         "status": "running",
     }
+
+
+@app.get(
+    "/reset-password",
+    tags=["Auth"],
+    summary="Password reset page (email link target)",
+    include_in_schema=True,
+)
+def reset_password_page():
+    """Browser page opened from the forgot-password email link (backend-only; no separate frontend required)."""
+    if not _RESET_PAGE.is_file():
+        raise HTTPException(status_code=404, detail="Reset page is not available.")
+    return FileResponse(_RESET_PAGE, media_type="text/html; charset=utf-8")
 
 
 @app.get("/health", tags=["Health"])

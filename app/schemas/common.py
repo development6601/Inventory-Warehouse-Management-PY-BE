@@ -176,8 +176,6 @@ class UserPublic(BaseModel):
     role_name: str
     is_active: bool
     last_login_at: datetime | None = None
-    warehouse_id: UUID | None = None
-    warehouse_code: str | None = None
     warehouse: WarehouseBrief | None = None
 
 
@@ -188,9 +186,8 @@ class TokenUserSummary(BaseModel):
     phone: str
     role: str
     role_name: str
-    warehouse_id: UUID | None = None
-    warehouse_code: str | None = None
     is_active: bool
+    warehouse: WarehouseBrief | None = None
 
 
 class AuthTokenResponse(BaseModel):

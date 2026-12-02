@@ -2,10 +2,11 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
 
 from app.core.deps import CurrentUser, get_current_user
+from app.core.rate_limit import limiter
 from app.database.connection import get_db
 from app.schemas.auth import (
     ChangePasswordRequest,
@@ -31,7 +32,9 @@ router = APIRouter(prefix="/auth", tags=["Auth"])
     response_model=AuthTokenResponse,
     summary="Login",
 )
+@limiter.limit("5/minute")
 def login(
+    request: Request,
     payload: LoginRequest,
     db: Annotated[Session, Depends(get_db)],
 ):
@@ -47,7 +50,9 @@ def login(
         "for up to 6 months and is not rotated on every refresh."
     ),
 )
+@limiter.limit("30/minute")
 def refresh(
+    request: Request,
     payload: RefreshRequest,
     db: Annotated[Session, Depends(get_db)],
 ):
@@ -88,8 +93,14 @@ def change_password(
     "/forgot-password",
     response_model=ForgotPasswordResponse,
     summary="Forgot password",
+    description=(
+        "Always returns the same message. When an account exists, emails a "
+        "time-limited reset link. Never returns a reset token in JSON."
+    ),
 )
+@limiter.limit("3/minute")
 def forgot_password(
+    request: Request,
     payload: ForgotPasswordRequest,
     db: Annotated[Session, Depends(get_db)],
 ):
@@ -101,7 +112,9 @@ def forgot_password(
     response_model=MessageResponse,
     summary="Reset password",
 )
+@limiter.limit("5/minute")
 def reset_password(
+    request: Request,
     payload: ResetPasswordRequest,
     db: Annotated[Session, Depends(get_db)],
 ):

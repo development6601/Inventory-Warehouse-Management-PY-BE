@@ -20,7 +20,7 @@ htmlcov/
 
 docs/
 
-# Local-only test UI (never push / never on Render)
+# Local-only (never push)
 frontend/
 
 # Temporary local smoke scripts

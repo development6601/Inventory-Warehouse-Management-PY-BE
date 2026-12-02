@@ -16,10 +16,11 @@ FastAPI backend for multi-warehouse inventory: users/roles, warehouses, products
 - **Auth:** login, refresh, logout, change/forgot/reset password (no public register)
 - **Users:** `GET`/`PATCH /users/me` (own profile); Admin create/list/update/activate via `/users`
 - Admin creates Manager/Staff with **required** warehouse; move warehouse via `PATCH /users/{id}`
-- Roles: `ADMIN` / `MANAGER` / `STAFF` with seed RBAC permissions
+- User responses expose warehouse as a nested object only (`warehouse: { id, warehouse_code, name, location }`) — no parallel top-level `warehouse_id` / `warehouse_code`
+- Roles: `ADMIN` / `MANAGER` / `STAFF` with seed RBAC permissions (`role` code + `role_name` display)
 - Manager/Staff always have exactly one warehouse (no orphan users)
 - **Role permissions (stretch):** Admin can list the catalog and assign/remove permissions on roles (no permission-create; catalog is seed-owned)
-- **Forgot-password:** returns `reset_token` in JSON when the account exists; optional SMTP email is best-effort when configured later
+- **Forgot-password:** same generic message always; emails a time-limited reset link (no `reset_token` in JSON). Requires SMTP + `PASSWORD_RESET_BASE_URL`. Auth rate limits: login 5/min, forgot 3/min, reset 5/min, refresh 30/min per IP
 
 ### Module 2 — Product Management
 - Categories: CRUD + activate/deactivate
@@ -44,7 +45,7 @@ FastAPI backend for multi-warehouse inventory: users/roles, warehouses, products
 
 ### Module 6 — Low Stock Alerts
 - `stock_alerts` table; auto create / refresh / resolve on stock moves and minimum change
-- Low when `current_stock <= minimum_stock_threshold` (same rule as `is_low_stock`)
+- Low when `current_stock <= minimum_stock_threshold` (same rule as inventory `is_low_stock`)
 - One ACTIVE alert per product × warehouse; inactive product/warehouse hidden
 - `GET /api/v1/stock-alerts`, `GET /api/v1/stock-alerts/{id}` — Admin all; Manager own warehouse
 - Staff: no alert inbox; warning via inventory `is_low_stock`
@@ -139,9 +140,15 @@ Seed source: `app/db/seed_data.py`. **Y** = has permission · **—** = no.
 
 Re-running seed syncs each role to `ROLE_PERMISSION_MAP` in `app/db/seed_data.py` (adds missing links and removes extras). Permanent defaults → edit that map, then seed.
 
-### Forgot-password SMTP (optional, later)
+### Forgot-password SMTP
 
-Forgot-password **always** returns `reset_token` in JSON when the account exists (convenient for Swagger/API clients). If you later set `SMTP_HOST` + `SMTP_FROM`, the API also tries to email the token/link but still keeps `reset_token` in the response. Mail send failure does not block the API.
+Requires `SMTP_HOST` + `SMTP_FROM` (and usually user/password) plus `PASSWORD_RESET_BASE_URL`. Flow:
+
+- `POST /auth/forgot-password` always returns the same message (no email enumeration) and **never** returns `reset_token`.
+- If an account exists, the API emails a link `{PASSWORD_RESET_BASE_URL}?token=...` valid for `PASSWORD_RESET_EXPIRE_MINUTES` (default 60).
+- Default target is the **API-hosted** page `GET /reset-password`. Set `PASSWORD_RESET_BASE_URL` to the **live Render** URL (e.g. `https://inventory-warehouse-api.onrender.com/reset-password`) so email links work for testers — localhost links open as “not found” from Gmail/other devices.
+- Missing SMTP/base URL or send failure → `503` with a generic unavailable message.
+- `POST /auth/reset-password` consumes the one-time token (from the link page or Swagger).
 
 ## Project structure
 
@@ -156,6 +163,7 @@ app/
   services/        # business logic (alert sync + reports)
   scripts/seed.py  # seed RBAC + sample data + alert backfill
 alembic/           # migrations (head includes stock_alerts)
+tests/             # API e2e against live DB
 ```
 
 ## Setup
@@ -172,7 +180,7 @@ Token defaults (also on Render Dashboard):
 
 - `ACCESS_TOKEN_EXPIRE_MINUTES=1440` (24 hours)
 - `REFRESH_TOKEN_EXPIRE_DAYS=180` (6 months)
-- Optional SMTP: `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_USE_TLS`, `PASSWORD_RESET_BASE_URL` (see `.env.example`)
+- SMTP (forgot-password): `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_USE_TLS`, `PASSWORD_RESET_BASE_URL`, `PASSWORD_RESET_EXPIRE_MINUTES` (see `.env.example`)
 
 Shared Render Postgres is often used from local `.env` — migrate/seed updates that DB. Be careful with deletes.
 
@@ -185,7 +193,7 @@ uvicorn app.main:app --reload
 - Swagger: http://127.0.0.1:8000/docs  
 - Health: http://127.0.0.1:8000/health  
 
-Admin: existing `admin@test.com` (or create Admin via `python -m app.scripts.createsuperuser`).
+Admin: use an existing Admin account on the database (seed does not create users).
 
 ## Auth notes for clients
 
@@ -193,10 +201,6 @@ Admin: existing `admin@test.com` (or create Admin via `python -m app.scripts.cre
 - Refresh via `POST /api/v1/auth/refresh` after access expires.
 - Own profile: `GET` / `PATCH /api/v1/users/me`.
 - Only Admin creates users (`POST /api/v1/users` with `warehouse_code`). No public register.
-
-## Frontend
-
-Static UI in `frontend/`. Serve it (e.g. `python -m http.server 5500` from the project root) and open `http://127.0.0.1:5500/frontend/login.html`. Hard-refresh (Ctrl+F5) after API/UI changes. Profile uses `GET`/`PATCH /users/me`.
 
 ## Password / email / phone rules
 

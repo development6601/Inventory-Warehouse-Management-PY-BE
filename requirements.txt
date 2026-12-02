@@ -33,6 +33,8 @@ PyJWT==2.15.1
 pytest==9.2.0
 python-dotenv==1.2.4
 PyYAML==6.0.4
+limits==5.8.0
+slowapi==0.1.10
 SQLAlchemy==2.1.9
 starlette==1.10.0
 typing-inspection==0.4.5

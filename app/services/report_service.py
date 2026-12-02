@@ -210,7 +210,6 @@ def low_stock_report(
             warehouse_code=inv.warehouse.warehouse_code,
             current_stock=inv.current_stock,
             minimum_stock_threshold=inv.product.minimum_stock_threshold,
-            is_low_stock=True,
             active_alert_id=alert_map.get((inv.product_id, inv.warehouse_id)),
         )
         for inv in rows
@@ -255,7 +254,6 @@ def warehouse_stock_report(
             grouped[code] = WarehouseStockGroup(
                 warehouse_code=code,
                 warehouse_name=inv.warehouse.name,
-                product_lines=0,
                 items=[],
             )
         threshold = inv.product.minimum_stock_threshold
@@ -269,7 +267,6 @@ def warehouse_stock_report(
                 is_low_stock=inv.current_stock <= threshold,
             )
         )
-        grouped[code].product_lines = len(grouped[code].items)
 
     return WarehouseStockReportResponse(warehouses=list(grouped.values()))
 

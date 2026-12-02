@@ -379,7 +379,8 @@ def test_module1_admin_create_user_and_auth_lifecycle(
     assert staff_data["email"] == staff_email.lower()
     assert staff_data["phone"] == "+919876543210"
     assert staff_data["role"] == "STAFF"
-    assert staff_data["warehouse_id"] == wh_data["id"]
+    assert staff_data["warehouse"]["id"] == wh_data["id"]
+    assert staff_data["warehouse"]["warehouse_code"] == wh_code
 
     # 3. Duplicate email (case-insensitive) -> 409
     r_dup = client.post(
@@ -426,7 +427,7 @@ def test_module1_admin_create_user_and_auth_lifecycle(
     r_me = client.get("/api/v1/users/me", headers=_auth_header(access1))
     assert r_me.status_code == 200
     assert r_me.json()["last_login_at"] is not None
-    assert r_me.json()["warehouse_id"] == wh_data["id"]
+    assert r_me.json()["warehouse"]["id"] == wh_data["id"]
 
     r_patch_me = client.patch(
         "/api/v1/users/me",
@@ -481,21 +482,36 @@ def test_module1_admin_create_user_and_auth_lifecycle(
     assert r_out.status_code == 200
     assert client.post("/api/v1/auth/refresh", json={"refresh_token": refresh3}).status_code == 401
 
-    # 9. Forgot & Reset password flow
+    # 9. Forgot & Reset password flow (token only via email; mock capture for e2e)
+    # Requires SMTP + PASSWORD_RESET_BASE_URL configured in the test environment.
     r_unknown = client.post(
         "/api/v1/auth/forgot-password",
         json={"email": f"nobody_{run_tag}@example.com"},
     )
     assert r_unknown.status_code == 200
-    assert r_unknown.json().get("reset_token") is None
+    assert "reset_token" not in r_unknown.json()
 
-    r_forgot = client.post(
-        "/api/v1/auth/forgot-password",
-        json={"email": staff_email},
-    )
-    assert r_forgot.status_code == 200
-    reset_tok = r_forgot.json()["reset_token"]
+    captured: dict[str, str] = {}
+
+    def _capture_reset_email(*, to_email: str, reset_token: str) -> None:
+        captured["to_email"] = to_email
+        captured["reset_token"] = reset_token
+
+    from unittest.mock import patch
+
+    with patch(
+        "app.services.email_service.send_password_reset_email",
+        side_effect=_capture_reset_email,
+    ):
+        r_forgot = client.post(
+            "/api/v1/auth/forgot-password",
+            json={"email": staff_email},
+        )
+    assert r_forgot.status_code == 200, r_forgot.text
+    assert "reset_token" not in r_forgot.json()
+    reset_tok = captured.get("reset_token")
     assert reset_tok is not None
+    assert captured.get("to_email") == staff_email.lower()
 
     r_reset = client.post(
         "/api/v1/auth/reset-password",
@@ -911,7 +927,7 @@ def test_module3_warehouses_and_user_moves(
     assert r_move_user.status_code == 201, r_move_user.text
     move_id = r_move_user.json()["id"]
     tracker.user_ids.add(UUID(move_id))
-    assert r_move_user.json()["warehouse_id"] == w_a["id"]
+    assert r_move_user.json()["warehouse"]["id"] == w_a["id"]
 
     r_moved = client.patch(
         f"/api/v1/users/{move_id}",
@@ -919,7 +935,7 @@ def test_module3_warehouses_and_user_moves(
         json={"warehouse_code": w_b["warehouse_code"]},
     )
     assert r_moved.status_code == 200, r_moved.text
-    assert r_moved.json()["warehouse_id"] == w_b["id"]
+    assert r_moved.json()["warehouse"]["id"] == w_b["id"]
 
     # Admin cannot create user on inactive warehouse
     w_inact_res = client.post(

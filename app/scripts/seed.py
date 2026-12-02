@@ -1,7 +1,6 @@
 """Seed RBAC and Module 2 sample catalog data.
 
-Does NOT create an Admin user. Use:
-  python -m app.scripts.createsuperuser
+Does NOT create users (including Admin). Create Admin separately if needed.
 
 Usage:
   python -m app.scripts.seed

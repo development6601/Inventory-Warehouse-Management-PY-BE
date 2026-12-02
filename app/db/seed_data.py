@@ -10,7 +10,7 @@ ROLES: list[dict[str, str]] = [
     {
         "code": RoleCode.ADMIN,
         "name": RoleName.ADMIN,
-        "description": "Full system access; created via createsuperuser only",
+        "description": "Full system access; Admin accounts are created by system.",
     },
     {
         "code": RoleCode.MANAGER,

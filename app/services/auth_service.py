@@ -208,43 +208,60 @@ def change_password(
 
 
 def forgot_password(db: Session, email: str) -> ForgotPasswordResponse:
-    """Same message whether or not the email exists (no 404 enumeration).
+    """Same message whether or not the email exists (no enumeration).
 
-    Always returns `reset_token` in JSON when the account exists (Swagger / API clients).
-    If SMTP env is set later, email is sent as a best-effort extra — the token stays
-    in the response so the existing reset flow keeps working.
+    Never returns a reset token in JSON. Requires SMTP + PASSWORD_RESET_BASE_URL;
+    emails a time-limited link only.
     """
     from app.services.email_service import EmailSendError, send_password_reset_email
 
     generic_message = (
-        "If an account exists for this email, a password reset token has been generated."
+        "If an account exists for this email, you will receive password reset "
+        "instructions shortly."
     )
+    unavailable = "Password reset email is temporarily unavailable."
+
+    if not settings.smtp_configured or not (
+        settings.password_reset_base_url or ""
+    ).strip():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=unavailable,
+        )
+
     user = _load_user_by_email(db, email)
     if user is None:
         return ForgotPasswordResponse(message=generic_message)
+
+    now = datetime.now(timezone.utc)
+    # Invalidate unused tokens before issuing a new one.
+    db.execute(
+        update(PasswordResetToken)
+        .where(
+            PasswordResetToken.user_id == user.id,
+            PasswordResetToken.used_at.is_(None),
+        )
+        .values(used_at=now)
+    )
 
     plain = generate_password_reset_token()
     row = PasswordResetToken(
         user_id=user.id,
         token_hash=hash_token(plain),
-        expires_at=datetime.now(timezone.utc)
-        + timedelta(minutes=settings.password_reset_expire_minutes),
+        expires_at=now + timedelta(minutes=settings.password_reset_expire_minutes),
     )
     db.add(row)
     db.commit()
 
-    # Optional mail later: never blocks or hides the JSON token for now.
-    if settings.smtp_configured:
-        try:
-            send_password_reset_email(to_email=user.email, reset_token=plain)
-        except EmailSendError:
-            pass
+    try:
+        send_password_reset_email(to_email=user.email, reset_token=plain)
+    except EmailSendError:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=unavailable,
+        ) from None
 
-    return ForgotPasswordResponse(
-        message=generic_message,
-        reset_token=plain,
-        expires_in_minutes=settings.password_reset_expire_minutes,
-    )
+    return ForgotPasswordResponse(message=generic_message)
 
 
 def reset_password(db: Session, payload: ResetPasswordRequest) -> MessageResponse:

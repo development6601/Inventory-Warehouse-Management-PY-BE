@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import smtplib
 from email.message import EmailMessage
+from urllib.parse import quote
 
 from app.core.config import settings
 
@@ -16,32 +17,34 @@ class EmailSendError(Exception):
 
 
 def send_password_reset_email(*, to_email: str, reset_token: str) -> None:
-    """Send the reset token (or link) to the user. Caller must have SMTP configured."""
+    """Email a time-limited reset link. Never includes a bare token without the link."""
     if not settings.smtp_configured:
         raise EmailSendError("SMTP is not configured.")
 
     host = (settings.smtp_host or "").strip()
     from_addr = (settings.smtp_from or "").strip()
-    expires = settings.password_reset_expire_minutes
-
     base = (settings.password_reset_base_url or "").strip().rstrip("/")
-    if base:
-        body = (
-            "You requested a password reset.\n\n"
-            f"Open this link within {expires} minutes:\n"
-            f"{base}?token={reset_token}\n\n"
-            "If you did not request this, ignore this email."
-        )
-    else:
-        body = (
-            "You requested a password reset.\n\n"
-            f"Use this reset token within {expires} minutes:\n"
-            f"{reset_token}\n\n"
-            "If you did not request this, ignore this email."
-        )
+    if not base:
+        raise EmailSendError("PASSWORD_RESET_BASE_URL is not configured.")
+
+    expires = settings.password_reset_expire_minutes
+    link = f"{base}?token={quote(reset_token, safe='')}"
+
+    body = (
+        "You requested a password reset for your Inventory Works account.\n\n"
+        f"Open this link to choose a new password (valid for {expires} minutes):\n"
+        f"{link}\n\n"
+        "That page is served by the API. After you set a new password, sign in as usual "
+        "(Swagger Login or your client).\n\n"
+        "API / Swagger alternative: copy the token value from the link (after token=) and "
+        "call POST /api/v1/auth/reset-password with JSON "
+        '{"token":"<paste>","new_password":"<your new password>"}.\n\n'
+        "If you did not request this, you can ignore this email. "
+        "Do not share this link with anyone.\n"
+    )
 
     message = EmailMessage()
-    message["Subject"] = "Password reset"
+    message["Subject"] = "Reset your Inventory Works password"
     message["From"] = from_addr
     message["To"] = to_email
     message.set_content(body)

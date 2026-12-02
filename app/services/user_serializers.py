@@ -18,8 +18,6 @@ def serialize_user(user: User) -> UserPublic:
         role_name=user.role.name,
         is_active=user.is_active,
         last_login_at=user.last_login_at,
-        warehouse_id=warehouse.id if warehouse else None,
-        warehouse_code=warehouse.warehouse_code if warehouse else None,
         warehouse=(
             WarehouseBrief(
                 id=warehouse.id,
@@ -43,7 +41,15 @@ def serialize_token_user(user: User) -> TokenUserSummary:
         phone=user.phone,
         role=user.role.code,
         role_name=user.role.name,
-        warehouse_id=warehouse.id if warehouse else None,
-        warehouse_code=warehouse.warehouse_code if warehouse else None,
         is_active=user.is_active,
+        warehouse=(
+            WarehouseBrief(
+                id=warehouse.id,
+                warehouse_code=warehouse.warehouse_code,
+                name=warehouse.name,
+                location=warehouse.location,
+            )
+            if warehouse
+            else None
+        ),
     )
