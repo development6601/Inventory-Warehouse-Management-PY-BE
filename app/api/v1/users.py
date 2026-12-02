@@ -6,12 +6,13 @@ from uuid import UUID
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
-from app.core.deps import CurrentUser, require_permission
+from app.core.deps import CurrentUser, get_current_user, require_permission
 from app.database.connection import get_db
 from app.schemas.common import UserPublic
 from app.schemas.users import (
     AdminCreateUserRequest,
     AdminUpdateUserRequest,
+    UpdateMeRequest,
     UserListResponse,
     UserStatusRequest,
     UserStatusResponse,
@@ -21,7 +22,38 @@ from app.services import user_service
 router = APIRouter(prefix="/users", tags=["Users"])
 
 
-@router.post("", response_model=UserPublic, status_code=201)
+@router.get(
+    "/me",
+    response_model=UserPublic,
+    summary="Current user profile",
+)
+def me(
+    current: Annotated[CurrentUser, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+):
+    return user_service.get_me(db, current.id)
+
+
+@router.patch(
+    "/me",
+    response_model=UserPublic,
+    summary="Update own profile",
+)
+def update_me(
+    payload: UpdateMeRequest,
+    current: Annotated[CurrentUser, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+):
+    return user_service.update_me(db, current.user, payload)
+
+
+@router.post(
+    "",
+    response_model=UserPublic,
+    status_code=201,
+    summary="Create user",
+    description="Admin only. Manager/Staff require a warehouse.",
+)
 def create_user(
     payload: AdminCreateUserRequest,
     db: Annotated[Session, Depends(get_db)],
@@ -30,7 +62,12 @@ def create_user(
     return user_service.admin_create_user(db, payload)
 
 
-@router.get("", response_model=UserListResponse)
+@router.get(
+    "",
+    response_model=UserListResponse,
+    summary="List users",
+    description="Admin only.",
+)
 def list_users(
     db: Annotated[Session, Depends(get_db)],
     _: Annotated[CurrentUser, Depends(require_permission("user.list"))],
@@ -38,7 +75,11 @@ def list_users(
     return user_service.list_users(db)
 
 
-@router.get("/{user_id}", response_model=UserPublic)
+@router.get(
+    "/{user_id}",
+    response_model=UserPublic,
+    summary="Get user",
+)
 def get_user(
     user_id: UUID,
     db: Annotated[Session, Depends(get_db)],
@@ -47,7 +88,12 @@ def get_user(
     return user_service.get_user(db, current, user_id)
 
 
-@router.patch("/{user_id}", response_model=UserPublic)
+@router.patch(
+    "/{user_id}",
+    response_model=UserPublic,
+    summary="Update user",
+    description="Admin only. Manager/Staff require a warehouse.",
+)
 def update_user(
     user_id: UUID,
     payload: AdminUpdateUserRequest,
@@ -57,7 +103,12 @@ def update_user(
     return user_service.admin_update_user(db, user_id, payload)
 
 
-@router.patch("/{user_id}/status", response_model=UserStatusResponse)
+@router.patch(
+    "/{user_id}/status",
+    response_model=UserStatusResponse,
+    summary="Activate or deactivate user",
+    description="Admin only.",
+)
 def set_status(
     user_id: UUID,
     payload: UserStatusRequest,

@@ -13,10 +13,34 @@ from app.schemas.common import (
 )
 
 
+class UpdateMeRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=150)
+    phone: str | None = Field(default=None, min_length=7, max_length=20)
+    address: str | None = None
+
+    @field_validator("name")
+    @classmethod
+    def strip_optional_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
+        return value.strip()
+
+    @field_validator("phone")
+    @classmethod
+    def phone_rules(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
+        return validate_phone_value(value)
+
+
 class AdminCreateUserRequest(BaseModel):
     name: str = Field(min_length=1, max_length=150)
-    email: str = Field(max_length=255)
-    phone: str = Field(min_length=7, max_length=20)
+    email: EmailStr = Field(max_length=255)
+    phone: str = Field(
+        min_length=7,
+        max_length=20,
+        description="Local 10–15 digits, or +country code (e.g. +14155552671).",
+    )
     password: str
     # Validated in service so ADMIN gets a clear 400 (not raw schema 422)
     role: str = Field(min_length=1, max_length=30)
@@ -29,9 +53,11 @@ class AdminCreateUserRequest(BaseModel):
     joining_date: date | None = None
     address: str | None = None
 
-    @field_validator("email")
+    @field_validator("email", mode="before")
     @classmethod
-    def email_rules(cls, value: str) -> str:
+    def email_rules(cls, value: object) -> object:
+        if not isinstance(value, str):
+            return value
         return validate_email_value(value)
 
     @field_validator("password")
@@ -42,7 +68,10 @@ class AdminCreateUserRequest(BaseModel):
     @field_validator("name")
     @classmethod
     def strip_name(cls, value: str) -> str:
-        return value.strip()
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Name is required.")
+        return cleaned
 
     @field_validator("phone")
     @classmethod

@@ -3,9 +3,9 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import UUID
 
-from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
+from pydantic import BaseModel, EmailStr, Field
 
-from app.schemas.common import ManagerBrief, validate_email_value
+from app.schemas.common import ManagerBrief
 
 
 class WarehouseCreateRequest(BaseModel):
@@ -45,62 +45,6 @@ class WarehouseListItem(BaseModel):
 class WarehouseListResponse(BaseModel):
     items: list[WarehouseListItem]
     total: int
-
-
-class AssignUserRequest(BaseModel):
-    """Identify the user with exactly one of user_id or email.
-
-    Role is optional: omit to keep the user's current STAFF/MANAGER role
-    (defaults to STAFF when the current role is not assignable).
-    Pass role only when Admin wants to change it. Managers may only use STAFF.
-    """
-
-    role: str | None = Field(
-        default=None,
-        max_length=30,
-        description=(
-            "Optional. Omit to keep the user's existing role (STAFF/MANAGER). "
-            "Send MANAGER or STAFF only when changing role. "
-            "Managers may only assign STAFF."
-        ),
-    )
-    user_id: UUID | None = Field(
-        default=None,
-        description="User UUID. Provide this OR email, not both.",
-    )
-    email: str | None = Field(
-        default=None,
-        max_length=255,
-        description="User email (e.g. Manager add-by-email). Provide this OR user_id, not both.",
-    )
-
-    @field_validator("role")
-    @classmethod
-    def normalize_role(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        cleaned = value.strip().upper()
-        return cleaned or None
-
-    @field_validator("email")
-    @classmethod
-    def email_rules(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        return validate_email_value(value)
-
-    @model_validator(mode="after")
-    def require_user_identity(self) -> AssignUserRequest:
-        if self.user_id is None and self.email is None:
-            raise ValueError("Either user_id or email is required.")
-        if self.user_id is not None and self.email is not None:
-            raise ValueError("Provide only one of user_id or email.")
-        return self
-
-
-class AssignedUserResponse(BaseModel):
-    message: str
-    user: dict
 
 
 class WarehouseUserItem(BaseModel):

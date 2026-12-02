@@ -1,0 +1,1665 @@
+"""API end-to-end regression suite (auth, users, warehouses, catalog, inventory).
+
+Covers:
+- Auth & users: JWT lifecycle, token_version, password/email/phone rules,
+  Admin-only create with warehouse, /users/me, RBAC, activate/deactivate.
+- Warehouses: auto codes, unique names, Admin moves via PATCH /users,
+  one-warehouse rule, warehouse-scoped visibility (no assign/unassign APIs).
+- Catalog: units, categories, products, images, unit lock, hard-delete rules.
+- Inventory: stock-in/out/adjust/transfer, negative-stock block, scoping.
+- History: IN/OUT/ADJUSTMENT/TRANSFER legs, filters, pagination, scoping.
+
+IMPORTANT:
+The project's `.env` often points at shared Render PostgreSQL.
+Fixtures track created IDs and delete test data in teardown, then assert
+baseline table row counts are restored.
+"""
+
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+from typing import Any
+from uuid import UUID, uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import delete, func, or_, select, text
+
+from app.core.security import hash_password, hash_token
+from app.database.connection import SessionLocal, engine
+from app.main import app
+from app.models import (
+    Category,
+    Inventory,
+    InventoryTransaction,
+    PasswordResetToken,
+    Product,
+    ProductImage,
+    RefreshToken,
+    Role,
+    StockAlert,
+    StockTransfer,
+    StockTransferItem,
+    User,
+    UserWarehouse,
+    Warehouse,
+)
+from app.models.constants import RoleCode
+
+TRACKED_TABLES = [
+    "users",
+    "warehouses",
+    "user_warehouses",
+    "categories",
+    "products",
+    "product_images",
+    "inventories",
+    "stock_transfers",
+    "stock_transfer_items",
+    "inventory_transactions",
+    "refresh_tokens",
+    "password_reset_tokens",
+]
+
+TEST_PASSWORD = "TestUser@1234"
+ALT_PASSWORD = "NewTestUser@5678"
+
+
+def _table_counts() -> dict[str, int]:
+    with engine.connect() as conn:
+        return {
+            tbl: int(conn.execute(text(f"SELECT count(*) FROM {tbl}")).scalar() or 0)
+            for tbl in TRACKED_TABLES
+        }
+
+
+def _auth_header(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+class TestTracker:
+    """Tracks every test record created so teardown removes 100% of test data."""
+
+    def __init__(self, run_tag: str) -> None:
+        self.run_tag = run_tag
+        self.user_ids: set[UUID] = set()
+        self.warehouse_ids: set[UUID] = set()
+        self.category_ids: set[UUID] = set()
+        self.product_ids: set[UUID] = set()
+        self.transfer_ids: set[UUID] = set()
+
+    def register_user_by_email(self, email: str) -> None:
+        with SessionLocal() as db:
+            uid = db.scalar(select(User.id).where(func.lower(User.email) == email.lower()))
+            if uid:
+                self.user_ids.add(uid)
+
+    def cleanup(self) -> None:
+        """Delete all tracked test records in strict reverse foreign-key order."""
+        with SessionLocal() as db:
+            # Discover any leftover rows created with our run_tag just in case a test failed mid-flight.
+            tagged_user_ids = set(
+                db.scalars(
+                    select(User.id).where(User.email.ilike(f"%{self.run_tag}%"))
+                ).all()
+            )
+            tagged_wh_ids = set(
+                db.scalars(
+                    select(Warehouse.id).where(Warehouse.name.ilike(f"%{self.run_tag}%"))
+                ).all()
+            )
+            tagged_cat_ids = set(
+                db.scalars(
+                    select(Category.id).where(Category.name.ilike(f"%{self.run_tag}%"))
+                ).all()
+            )
+            tagged_prod_ids = set(
+                db.scalars(
+                    select(Product.id).where(Product.sku.ilike(f"%{self.run_tag}%"))
+                ).all()
+            )
+
+            all_users = self.user_ids | tagged_user_ids
+            all_whs = self.warehouse_ids | tagged_wh_ids
+            all_cats = self.category_ids | tagged_cat_ids
+            all_prods = self.product_ids | tagged_prod_ids
+
+            # Discover transfers touching our warehouses, users, or products.
+            transfer_conds = []
+            if self.transfer_ids:
+                transfer_conds.append(StockTransfer.id.in_(self.transfer_ids))
+            if all_whs:
+                transfer_conds.append(StockTransfer.source_warehouse_id.in_(all_whs))
+                transfer_conds.append(StockTransfer.destination_warehouse_id.in_(all_whs))
+            if all_users:
+                transfer_conds.append(StockTransfer.transferred_by_id.in_(all_users))
+
+            all_transfers = set(self.transfer_ids)
+            if transfer_conds:
+                all_transfers |= set(
+                    db.scalars(select(StockTransfer.id).where(or_(*transfer_conds))).all()
+                )
+
+            # 1. Inventory transactions (references product, warehouse, transfer, user)
+            tx_conds = []
+            if all_prods:
+                tx_conds.append(InventoryTransaction.product_id.in_(all_prods))
+            if all_whs:
+                tx_conds.append(InventoryTransaction.warehouse_id.in_(all_whs))
+            if all_users:
+                tx_conds.append(InventoryTransaction.performed_by_id.in_(all_users))
+            if all_transfers:
+                tx_conds.append(InventoryTransaction.transfer_id.in_(all_transfers))
+            if tx_conds:
+                db.execute(delete(InventoryTransaction).where(or_(*tx_conds)))
+
+            # 2. Stock transfer items & transfers
+            if all_transfers:
+                db.execute(
+                    delete(StockTransferItem).where(
+                        StockTransferItem.transfer_id.in_(all_transfers)
+                    )
+                )
+                db.execute(delete(StockTransfer).where(StockTransfer.id.in_(all_transfers)))
+            if all_prods:
+                db.execute(
+                    delete(StockTransferItem).where(
+                        StockTransferItem.product_id.in_(all_prods)
+                    )
+                )
+
+            # 3. Inventories + stock alerts (alerts RESTRICT product/warehouse deletes)
+            inv_conds = []
+            alert_conds = []
+            if all_prods:
+                inv_conds.append(Inventory.product_id.in_(all_prods))
+                alert_conds.append(StockAlert.product_id.in_(all_prods))
+            if all_whs:
+                inv_conds.append(Inventory.warehouse_id.in_(all_whs))
+                alert_conds.append(StockAlert.warehouse_id.in_(all_whs))
+            if inv_conds:
+                db.execute(delete(Inventory).where(or_(*inv_conds)))
+            if alert_conds:
+                db.execute(delete(StockAlert).where(or_(*alert_conds)))
+
+            # 4. Product images & products
+            if all_prods:
+                db.execute(
+                    delete(ProductImage).where(ProductImage.product_id.in_(all_prods))
+                )
+                db.execute(delete(Product).where(Product.id.in_(all_prods)))
+
+            # 5. Categories
+            if all_cats:
+                db.execute(delete(Category).where(Category.id.in_(all_cats)))
+
+            # 6. User tokens & warehouse assignments
+            if all_users:
+                db.execute(
+                    delete(PasswordResetToken).where(
+                        PasswordResetToken.user_id.in_(all_users)
+                    )
+                )
+                db.execute(
+                    delete(RefreshToken).where(RefreshToken.user_id.in_(all_users))
+                )
+
+            uw_conds = []
+            if all_users:
+                uw_conds.append(UserWarehouse.user_id.in_(all_users))
+            if all_whs:
+                uw_conds.append(UserWarehouse.warehouse_id.in_(all_whs))
+            if uw_conds:
+                db.execute(delete(UserWarehouse).where(or_(*uw_conds)))
+
+            # 7. Users
+            if all_users:
+                db.execute(delete(User).where(User.id.in_(all_users)))
+
+            # 8. Warehouses
+            if all_whs:
+                db.execute(delete(Warehouse).where(Warehouse.id.in_(all_whs)))
+
+            db.commit()
+
+
+@pytest.fixture(scope="module")
+def run_tag() -> str:
+    return f"pytest_{uuid4().hex[:8]}"
+
+
+@pytest.fixture(scope="module")
+def client() -> TestClient:
+    with TestClient(app) as tc:
+        yield tc
+
+
+@pytest.fixture(scope="module")
+def tracker(run_tag: str):
+    baseline = _table_counts()
+    trk = TestTracker(run_tag)
+    try:
+        yield trk
+    finally:
+        trk.cleanup()
+        after = _table_counts()
+        assert after == baseline, (
+            f"Test data leaked on database! Before={baseline}, After={after}"
+        )
+
+
+@pytest.fixture(scope="module")
+def bootstrap_admin(tracker: TestTracker, run_tag: str, client: TestClient) -> dict[str, Any]:
+    """Create an isolated test Admin directly in DB (as system bootstrap) & log in."""
+    email = f"admin_{run_tag}@example.com"
+    with SessionLocal() as db:
+        admin_role = db.scalar(select(Role).where(Role.code == RoleCode.ADMIN))
+        assert admin_role is not None, "ADMIN role must be seeded"
+        admin = User(
+            role_id=admin_role.id,
+            name=f"Test Admin {run_tag}",
+            email=email,
+            phone="9998887776",
+            address="HQ",
+            password_hash=hash_password(TEST_PASSWORD),
+            joining_date=date.today(),
+            is_active=True,
+        )
+        db.add(admin)
+        db.commit()
+        db.refresh(admin)
+        tracker.user_ids.add(admin.id)
+        admin_id = admin.id
+
+    res = client.post(
+        "/api/v1/auth/login",
+        json={"email": email, "password": TEST_PASSWORD},
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    return {
+        "id": str(admin_id),
+        "email": email,
+        "access_token": body["access_token"],
+        "refresh_token": body["refresh_token"],
+    }
+
+
+# =============================================================================
+# Health & General
+# =============================================================================
+
+
+def test_health_endpoints(client: TestClient):
+    r_root = client.get("/")
+    assert r_root.status_code == 200
+    assert r_root.json()["status"] == "running"
+
+    r_health = client.get("/health")
+    assert r_health.status_code == 200
+    assert r_health.json() == {"status": "healthy"}
+
+    r_db = client.get("/health/db")
+    assert r_db.status_code == 200
+    assert r_db.json()["database"] == "connected"
+
+
+# =============================================================================
+# Module 1: Auth & User Management
+# =============================================================================
+
+
+def test_module1_admin_create_user_and_auth_lifecycle(
+    client: TestClient,
+    tracker: TestTracker,
+    run_tag: str,
+    bootstrap_admin: dict[str, Any],
+):
+    admin_hdr = _auth_header(bootstrap_admin["access_token"])
+
+    # Warehouse required for Admin-created Manager/Staff
+    wh = client.post(
+        "/api/v1/warehouses",
+        headers=admin_hdr,
+        json={"name": f"Auth WH {run_tag}", "location": "City Auth"},
+    )
+    assert wh.status_code == 201, wh.text
+    wh_data = wh.json()
+    tracker.warehouse_ids.add(UUID(wh_data["id"]))
+    wh_code = wh_data["warehouse_code"]
+
+    # 1. Invalid password / phone validation on Admin create
+    bad_pw = client.post(
+        "/api/v1/users",
+        headers=admin_hdr,
+        json={
+            "name": "Bad Pw",
+            "email": f"badpw_{run_tag}@example.com",
+            "phone": "9876543210",
+            "password": "weak",
+            "role": "STAFF",
+            "warehouse_code": wh_code,
+        },
+    )
+    assert bad_pw.status_code == 422
+
+    bad_phone = client.post(
+        "/api/v1/users",
+        headers=admin_hdr,
+        json={
+            "name": "Bad Phone",
+            "email": f"badph_{run_tag}@example.com",
+            "phone": "123",
+            "password": TEST_PASSWORD,
+            "role": "STAFF",
+            "warehouse_code": wh_code,
+        },
+    )
+    assert bad_phone.status_code == 422
+
+    # 2. Admin creates STAFF with warehouse
+    staff_email = f"staff_auth_{run_tag}@example.com"
+    r_create = client.post(
+        "/api/v1/users",
+        headers=admin_hdr,
+        json={
+            "name": f"Auth Staff {run_tag}",
+            "email": staff_email.upper(),
+            "phone": "+91 98765-43210",
+            "password": TEST_PASSWORD,
+            "address": "123 Test Lane",
+            "role": "STAFF",
+            "warehouse_code": wh_code,
+        },
+    )
+    assert r_create.status_code == 201, r_create.text
+    staff_data = r_create.json()
+    tracker.user_ids.add(UUID(staff_data["id"]))
+    assert staff_data["email"] == staff_email.lower()
+    assert staff_data["phone"] == "+919876543210"
+    assert staff_data["role"] == "STAFF"
+    assert staff_data["warehouse_id"] == wh_data["id"]
+
+    # 3. Duplicate email (case-insensitive) -> 409
+    r_dup = client.post(
+        "/api/v1/users",
+        headers=admin_hdr,
+        json={
+            "name": "Dup",
+            "email": staff_email,
+            "phone": "9876543211",
+            "password": TEST_PASSWORD,
+            "role": "STAFF",
+            "warehouse_code": wh_code,
+        },
+    )
+    assert r_dup.status_code == 409
+
+    # 4. Login wrong password / nonexistent email -> 401
+    assert (
+        client.post(
+            "/api/v1/auth/login",
+            json={"email": staff_email, "password": "Wrong@1234"},
+        ).status_code
+        == 401
+    )
+    assert (
+        client.post(
+            "/api/v1/auth/login",
+            json={"email": f"missing_{run_tag}@example.com", "password": TEST_PASSWORD},
+        ).status_code
+        == 401
+    )
+
+    # 5. Successful login + /users/me + PATCH /users/me
+    r_login = client.post(
+        "/api/v1/auth/login",
+        json={"email": staff_email, "password": TEST_PASSWORD},
+    )
+    assert r_login.status_code == 200
+    tok = r_login.json()
+    access1 = tok["access_token"]
+    refresh1 = tok["refresh_token"]
+
+    assert client.get("/api/v1/users/me").status_code == 401
+    r_me = client.get("/api/v1/users/me", headers=_auth_header(access1))
+    assert r_me.status_code == 200
+    assert r_me.json()["last_login_at"] is not None
+    assert r_me.json()["warehouse_id"] == wh_data["id"]
+
+    r_patch_me = client.patch(
+        "/api/v1/users/me",
+        headers=_auth_header(access1),
+        json={"name": f"Renamed {run_tag}", "phone": "9123456789"},
+    )
+    assert r_patch_me.status_code == 200
+    assert r_patch_me.json()["name"] == f"Renamed {run_tag}"
+    assert r_patch_me.json()["phone"] == "9123456789"
+
+    # 6. Refresh token returns new access token (refresh stays valid)
+    r_ref = client.post("/api/v1/auth/refresh", json={"refresh_token": refresh1})
+    assert r_ref.status_code == 200
+    access2 = r_ref.json()["access_token"]
+    assert client.get("/api/v1/users/me", headers=_auth_header(access2)).status_code == 200
+
+    # 7. Change password -> same password rejected; valid change revokes old JWT + old refresh
+    r_same_pw = client.post(
+        "/api/v1/auth/change-password",
+        headers=_auth_header(access2),
+        json={"old_password": TEST_PASSWORD, "new_password": TEST_PASSWORD},
+    )
+    assert r_same_pw.status_code == 400
+
+    r_bad_old = client.post(
+        "/api/v1/auth/change-password",
+        headers=_auth_header(access2),
+        json={"old_password": "Wrong@1234", "new_password": ALT_PASSWORD},
+    )
+    assert r_bad_old.status_code == 400
+
+    r_chg = client.post(
+        "/api/v1/auth/change-password",
+        headers=_auth_header(access2),
+        json={"old_password": TEST_PASSWORD, "new_password": ALT_PASSWORD},
+    )
+    assert r_chg.status_code == 200
+    access3 = r_chg.json()["access_token"]
+    refresh3 = r_chg.json()["refresh_token"]
+
+    # Old access JWT invalidated via token_version; old refresh token revoked
+    assert client.get("/api/v1/users/me", headers=_auth_header(access1)).status_code == 401
+    assert client.post("/api/v1/auth/refresh", json={"refresh_token": refresh1}).status_code == 401
+    assert client.get("/api/v1/users/me", headers=_auth_header(access3)).status_code == 200
+
+    # 8. Logout revokes refresh3
+    r_out = client.post(
+        "/api/v1/auth/logout",
+        headers=_auth_header(access3),
+        json={"refresh_token": refresh3},
+    )
+    assert r_out.status_code == 200
+    assert client.post("/api/v1/auth/refresh", json={"refresh_token": refresh3}).status_code == 401
+
+    # 9. Forgot & Reset password flow
+    r_unknown = client.post(
+        "/api/v1/auth/forgot-password",
+        json={"email": f"nobody_{run_tag}@example.com"},
+    )
+    assert r_unknown.status_code == 200
+    assert r_unknown.json().get("reset_token") is None
+
+    r_forgot = client.post(
+        "/api/v1/auth/forgot-password",
+        json={"email": staff_email},
+    )
+    assert r_forgot.status_code == 200
+    reset_tok = r_forgot.json()["reset_token"]
+    assert reset_tok is not None
+
+    r_reset = client.post(
+        "/api/v1/auth/reset-password",
+        json={"token": reset_tok, "new_password": TEST_PASSWORD},
+    )
+    assert r_reset.status_code == 200
+
+    # Replay same reset token -> 400
+    assert (
+        client.post(
+            "/api/v1/auth/reset-password",
+            json={"token": reset_tok, "new_password": ALT_PASSWORD},
+        ).status_code
+        == 400
+    )
+
+    # Old access3 invalidated after reset_password bumped token_version
+    assert client.get("/api/v1/users/me", headers=_auth_header(access3)).status_code == 401
+
+    # Login with restored password succeeds
+    assert (
+        client.post(
+            "/api/v1/auth/login",
+            json={"email": staff_email, "password": TEST_PASSWORD},
+        ).status_code
+        == 200
+    )
+
+
+def test_module1_international_phone_on_admin_create(
+    client: TestClient,
+    tracker: TestTracker,
+    run_tag: str,
+    bootstrap_admin: dict[str, Any],
+    workflow_env: dict[str, Any],
+):
+    """Admin create accepts E.164-style +country phones (US / UK examples)."""
+    admin_hdr = _auth_header(bootstrap_admin["access_token"])
+    wh_code = workflow_env["w_a"]["warehouse_code"]
+
+    cases = [
+        (f"us_phone_{run_tag}@example.com", "+1 202-555-0182", "+12025550182"),
+        (f"uk_phone_{run_tag}@example.com", "+44 7911 123456", "+447911123456"),
+    ]
+    for email, phone_in, phone_stored in cases:
+        r = client.post(
+            "/api/v1/users",
+            headers=admin_hdr,
+            json={
+                "name": f"Intl Phone {run_tag}",
+                "email": email,
+                "phone": phone_in,
+                "password": TEST_PASSWORD,
+                "role": "STAFF",
+                "warehouse_code": wh_code,
+            },
+        )
+        assert r.status_code == 201, r.text
+        tracker.user_ids.add(UUID(r.json()["id"]))
+        assert r.json()["phone"] == phone_stored
+
+
+def test_module1_whitespace_name_validation_bug_check(
+    client: TestClient,
+    tracker: TestTracker,
+    run_tag: str,
+    bootstrap_admin: dict[str, Any],
+    workflow_env: dict[str, Any],
+):
+    """Strict validation check: whitespace-only name should NOT be accepted as valid."""
+    admin_hdr = _auth_header(bootstrap_admin["access_token"])
+    wh_code = workflow_env["w_a"]["warehouse_code"]
+    email = f"ws_name_{run_tag}@example.com"
+    r = client.post(
+        "/api/v1/users",
+        headers=admin_hdr,
+        json={
+            "name": "   ",
+            "email": email,
+            "phone": "9876543210",
+            "password": TEST_PASSWORD,
+            "role": "STAFF",
+            "warehouse_code": wh_code,
+        },
+    )
+    if r.status_code == 201:
+        tracker.user_ids.add(UUID(r.json()["id"]))
+    assert r.status_code == 422, (
+        f"Validation gap: whitespace-only name '   ' was accepted (status={r.status_code})"
+    )
+
+
+# =============================================================================
+# Full Multi-Warehouse Workflow Fixture (Modules 1, 2, 3, 4, 5)
+# =============================================================================
+
+
+@pytest.fixture(scope="module")
+def workflow_env(
+    client: TestClient,
+    tracker: TestTracker,
+    bootstrap_admin: dict[str, Any],
+    run_tag: str,
+) -> dict[str, Any]:
+    """Create 2 active warehouses, 1 manager per WH, 1 staff per WH."""
+    admin_hdr = _auth_header(bootstrap_admin["access_token"])
+
+    # Create W_A and W_B
+    w_a_res = client.post(
+        "/api/v1/warehouses",
+        headers=admin_hdr,
+        json={"name": f"WH Alpha {run_tag}", "location": "City A"},
+    )
+    assert w_a_res.status_code == 201, w_a_res.text
+    w_a = w_a_res.json()
+    tracker.warehouse_ids.add(UUID(w_a["id"]))
+
+    w_b_res = client.post(
+        "/api/v1/warehouses",
+        headers=admin_hdr,
+        json={"name": f"WH Beta {run_tag}", "location": "City B"},
+    )
+    assert w_b_res.status_code == 201, w_b_res.text
+    w_b = w_b_res.json()
+    tracker.warehouse_ids.add(UUID(w_b["id"]))
+
+    def create_and_login(role: str, wh_code: str, tag: str) -> dict[str, Any]:
+        email = f"{tag}_{run_tag}@example.com"
+        r_u = client.post(
+            "/api/v1/users",
+            headers=admin_hdr,
+            json={
+                "name": f"{tag} {run_tag}",
+                "email": email,
+                "phone": "9876500001",
+                "password": TEST_PASSWORD,
+                "role": role,
+                "warehouse_code": wh_code,
+            },
+        )
+        assert r_u.status_code == 201, r_u.text
+        u_data = r_u.json()
+        tracker.user_ids.add(UUID(u_data["id"]))
+
+        r_l = client.post(
+            "/api/v1/auth/login",
+            json={"email": email, "password": TEST_PASSWORD},
+        )
+        assert r_l.status_code == 200
+        return {
+            "user": u_data,
+            "id": u_data["id"],
+            "email": email,
+            "access_token": r_l.json()["access_token"],
+            "headers": _auth_header(r_l.json()["access_token"]),
+        }
+
+    mgr_a = create_and_login("MANAGER", w_a["warehouse_code"], "mgr_a")
+    mgr_b = create_and_login("MANAGER", w_b["warehouse_code"], "mgr_b")
+    staff_a = create_and_login("STAFF", w_a["warehouse_code"], "staff_a")
+    staff_b = create_and_login("STAFF", w_b["warehouse_code"], "staff_b")
+
+    return {
+        "admin": {"id": bootstrap_admin["id"], "headers": admin_hdr},
+        "w_a": w_a,
+        "w_b": w_b,
+        "mgr_a": mgr_a,
+        "mgr_b": mgr_b,
+        "staff_a": staff_a,
+        "staff_b": staff_b,
+    }
+
+
+def test_module1_user_rbac_and_status(
+    client: TestClient, workflow_env: dict[str, Any], tracker: TestTracker, run_tag: str
+):
+    admin_hdr = workflow_env["admin"]["headers"]
+    mgr_a = workflow_env["mgr_a"]
+    staff_a = workflow_env["staff_a"]
+    staff_b = workflow_env["staff_b"]
+    w_a = workflow_env["w_a"]
+
+    # Admin cannot create ADMIN role via API
+    assert (
+        client.post(
+            "/api/v1/users",
+            headers=admin_hdr,
+            json={
+                "name": "Fake Admin",
+                "email": f"fakeadmin_{run_tag}@example.com",
+                "phone": "9876543210",
+                "password": TEST_PASSWORD,
+                "role": "ADMIN",
+                "warehouse_code": w_a["warehouse_code"],
+            },
+        ).status_code
+        == 400
+    )
+
+    # Manager and Staff forbidden from user.create, user.list, user.update, user.activate
+    for hdr in (mgr_a["headers"], staff_a["headers"]):
+        assert client.get("/api/v1/users", headers=hdr).status_code == 403
+        assert (
+            client.post(
+                "/api/v1/users",
+                headers=hdr,
+                json={
+                    "name": "X",
+                    "email": f"x_{run_tag}@example.com",
+                    "phone": "9876543210",
+                    "password": TEST_PASSWORD,
+                    "role": "STAFF",
+                    "warehouse_code": w_a["warehouse_code"],
+                },
+            ).status_code
+            == 403
+        )
+        assert (
+            client.patch(
+                f"/api/v1/users/{staff_a['id']}",
+                headers=hdr,
+                json={"name": "Nope"},
+            ).status_code
+            == 403
+        )
+        assert (
+            client.patch(
+                f"/api/v1/users/{staff_a['id']}/status",
+                headers=hdr,
+                json={"is_active": False},
+            ).status_code
+            == 403
+        )
+
+    # user.view scoping
+    assert client.get(f"/api/v1/users/{staff_a['id']}", headers=mgr_a["headers"]).status_code == 200
+    assert client.get(f"/api/v1/users/{staff_b['id']}", headers=mgr_a["headers"]).status_code == 403
+    assert client.get(f"/api/v1/users/{staff_a['id']}", headers=staff_a["headers"]).status_code == 200
+    assert client.get(f"/api/v1/users/{mgr_a['id']}", headers=staff_a["headers"]).status_code == 403
+
+    # Admin cannot deactivate self
+    assert (
+        client.patch(
+            f"/api/v1/users/{workflow_env['admin']['id']}/status",
+            headers=admin_hdr,
+            json={"is_active": False},
+        ).status_code
+        == 400
+    )
+
+    # Create temp user to test deactivation & reactivation
+    temp_email = f"temp_status_{run_tag}@example.com"
+    r_tmp = client.post(
+        "/api/v1/users",
+        headers=admin_hdr,
+        json={
+            "name": "Temp Status",
+            "email": temp_email,
+            "phone": "9876500012",
+            "password": TEST_PASSWORD,
+            "role": "STAFF",
+            "warehouse_code": w_a["warehouse_code"],
+        },
+    )
+    assert r_tmp.status_code == 201
+    tmp_id = r_tmp.json()["id"]
+    tracker.user_ids.add(UUID(tmp_id))
+
+    tmp_login = client.post(
+        "/api/v1/auth/login",
+        json={"email": temp_email, "password": TEST_PASSWORD},
+    )
+    assert tmp_login.status_code == 200
+    tmp_hdr = _auth_header(tmp_login.json()["access_token"])
+
+    # Deactivate -> existing JWT stops working (401) & login blocked (403)
+    assert (
+        client.patch(
+            f"/api/v1/users/{tmp_id}/status",
+            headers=admin_hdr,
+            json={"is_active": False},
+        ).status_code
+        == 200
+    )
+    assert client.get("/api/v1/users/me", headers=tmp_hdr).status_code == 401
+    assert (
+        client.post(
+            "/api/v1/auth/login",
+            json={"email": temp_email, "password": TEST_PASSWORD},
+        ).status_code
+        == 403
+    )
+
+    # Reactivate -> login works again
+    assert (
+        client.patch(
+            f"/api/v1/users/{tmp_id}/status",
+            headers=admin_hdr,
+            json={"is_active": True},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            "/api/v1/auth/login",
+            json={"email": temp_email, "password": TEST_PASSWORD},
+        ).status_code
+        == 200
+    )
+
+
+def test_module3_warehouses_and_user_moves(
+    client: TestClient, workflow_env: dict[str, Any], tracker: TestTracker, run_tag: str
+):
+    admin_hdr = workflow_env["admin"]["headers"]
+    w_a = workflow_env["w_a"]
+    w_b = workflow_env["w_b"]
+    mgr_a = workflow_env["mgr_a"]
+    staff_a = workflow_env["staff_a"]
+    staff_b = workflow_env["staff_b"]
+
+    # Duplicate warehouse name (case-insensitive) -> 409
+    assert (
+        client.post(
+            "/api/v1/warehouses",
+            headers=admin_hdr,
+            json={"name": w_a["name"].lower(), "location": "Elsewhere"},
+        ).status_code
+        == 409
+    )
+
+    # Manager/Staff cannot create, update, or change warehouse status
+    for hdr in (mgr_a["headers"], staff_a["headers"]):
+        assert (
+            client.post(
+                "/api/v1/warehouses",
+                headers=hdr,
+                json={"name": f"Nope {run_tag}", "location": "Nowhere"},
+            ).status_code
+            == 403
+        )
+        assert (
+            client.patch(
+                f"/api/v1/warehouses/{w_a['id']}",
+                headers=hdr,
+                json={"location": "Hacked"},
+            ).status_code
+            == 403
+        )
+        assert (
+            client.patch(
+                f"/api/v1/warehouses/{w_a['id']}/status",
+                headers=hdr,
+                json={"is_active": False},
+            ).status_code
+            == 403
+        )
+
+    # Warehouse visibility scoping
+    r_list_mgr = client.get("/api/v1/warehouses", headers=mgr_a["headers"])
+    assert r_list_mgr.status_code == 200
+    assert [w["id"] for w in r_list_mgr.json()["items"]] == [w_a["id"]]
+
+    # Staff has no warehouse.list (use /users/me + warehouse.view for own WH)
+    assert client.get("/api/v1/warehouses", headers=staff_a["headers"]).status_code == 403
+
+    assert client.get(f"/api/v1/warehouses/{w_b['id']}", headers=mgr_a["headers"]).status_code == 403
+    assert client.get(f"/api/v1/warehouses/{w_b['id']}", headers=staff_a["headers"]).status_code == 403
+
+    r_wh_a = client.get(f"/api/v1/warehouses/{w_a['id']}", headers=mgr_a["headers"])
+    assert r_wh_a.status_code == 200
+    assert any(m["id"] == mgr_a["id"] for m in r_wh_a.json()["managers"])
+
+    # Staff may view own warehouse detail only
+    assert client.get(f"/api/v1/warehouses/{w_a['id']}", headers=staff_a["headers"]).status_code == 200
+
+    # list_users permission: Admin & Manager allowed for own WH; Staff forbidden
+    assert client.get(f"/api/v1/warehouses/{w_a['id']}/users", headers=mgr_a["headers"]).status_code == 200
+    assert client.get(f"/api/v1/warehouses/{w_b['id']}/users", headers=mgr_a["headers"]).status_code == 403
+    assert client.get(f"/api/v1/warehouses/{w_a['id']}/users", headers=staff_a["headers"]).status_code == 403
+
+    # Assign/unassign endpoints removed
+    assert (
+        client.post(
+            f"/api/v1/warehouses/{w_a['id']}/assign",
+            headers=admin_hdr,
+            json={"user_id": staff_b["id"]},
+        ).status_code
+        == 404
+    )
+    assert (
+        client.delete(
+            f"/api/v1/warehouses/{w_a['id']}/assign/{staff_a['id']}",
+            headers=admin_hdr,
+        ).status_code
+        == 404
+    )
+
+    # Admin moves staff between warehouses via PATCH /users (one warehouse always)
+    move_email = f"move_staff_{run_tag}@example.com"
+    r_move_user = client.post(
+        "/api/v1/users",
+        headers=admin_hdr,
+        json={
+            "name": f"Move Staff {run_tag}",
+            "email": move_email,
+            "phone": "9876500088",
+            "password": TEST_PASSWORD,
+            "role": "STAFF",
+            "warehouse_code": w_a["warehouse_code"],
+        },
+    )
+    assert r_move_user.status_code == 201, r_move_user.text
+    move_id = r_move_user.json()["id"]
+    tracker.user_ids.add(UUID(move_id))
+    assert r_move_user.json()["warehouse_id"] == w_a["id"]
+
+    r_moved = client.patch(
+        f"/api/v1/users/{move_id}",
+        headers=admin_hdr,
+        json={"warehouse_code": w_b["warehouse_code"]},
+    )
+    assert r_moved.status_code == 200, r_moved.text
+    assert r_moved.json()["warehouse_id"] == w_b["id"]
+
+    # Admin cannot create user on inactive warehouse
+    w_inact_res = client.post(
+        "/api/v1/warehouses",
+        headers=admin_hdr,
+        json={"name": f"WH Inactive {run_tag}", "location": "City Z"},
+    )
+    assert w_inact_res.status_code == 201
+    w_inact = w_inact_res.json()
+    tracker.warehouse_ids.add(UUID(w_inact["id"]))
+
+    assert (
+        client.patch(
+            f"/api/v1/warehouses/{w_inact['id']}/status",
+            headers=admin_hdr,
+            json={"is_active": False},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            "/api/v1/users",
+            headers=admin_hdr,
+            json={
+                "name": "Inactive WH User",
+                "email": f"inact_wh_{run_tag}@example.com",
+                "phone": "9876500077",
+                "password": TEST_PASSWORD,
+                "role": "STAFF",
+                "warehouse_code": w_inact["warehouse_code"],
+            },
+        ).status_code
+        == 400
+    )
+
+
+def test_module3_warehouse_details_field_requirement_check(
+    client: TestClient, workflow_env: dict[str, Any]
+):
+    """PDF Module 3 requires: 'Warehouse name, location and details'."""
+    w_a = workflow_env["w_a"]
+    assert "details" in w_a, (
+        "PDF Module 3 requirement gap: 'details' field is missing from Warehouse model/schema/response."
+    )
+
+
+# =============================================================================
+# Module 2: Product Management (Units, Categories, Products, Images)
+# =============================================================================
+
+
+def test_module2_units_categories_products_and_images(
+    client: TestClient, workflow_env: dict[str, Any], tracker: TestTracker, run_tag: str
+):
+    admin_hdr = workflow_env["admin"]["headers"]
+    mgr_hdr = workflow_env["mgr_a"]["headers"]
+    staff_hdr = workflow_env["staff_a"]["headers"]
+
+    # 1. Fixed 4 units (G, KG, L, UNIT)
+    assert client.get("/api/v1/units").status_code == 401
+    for hdr in (admin_hdr, mgr_hdr, staff_hdr):
+        r_u = client.get("/api/v1/units", headers=hdr)
+        assert r_u.status_code == 200
+        codes = {item["code"] for item in r_u.json()["items"]}
+        assert codes == {"G", "KG", "L", "UNIT"}
+    # No POST/PATCH/DELETE on units
+    assert client.post("/api/v1/units", headers=admin_hdr, json={}).status_code == 405
+
+    # 2. Categories CRUD + RBAC (Manager may create; Staff may not)
+    cat_name = f"TestCat_{run_tag}"
+    assert (
+        client.post(
+            "/api/v1/categories",
+            headers=staff_hdr,
+            json={"name": cat_name},
+        ).status_code
+        == 403
+    )
+
+    r_cat = client.post(
+        "/api/v1/categories",
+        headers=admin_hdr,
+        json={"name": cat_name, "description": "Temp test category"},
+    )
+    assert r_cat.status_code == 201
+    cat = r_cat.json()
+    tracker.category_ids.add(UUID(cat["id"]))
+
+    # Duplicate category name (case-insensitive) -> 409
+    assert (
+        client.post(
+            "/api/v1/categories",
+            headers=admin_hdr,
+            json={"name": cat_name.lower()},
+        ).status_code
+        == 409
+    )
+
+    # Inactive category cannot be assigned to new product
+    cat_inact_res = client.post(
+        "/api/v1/categories",
+        headers=admin_hdr,
+        json={"name": f"InactiveCat_{run_tag}"},
+    )
+    assert cat_inact_res.status_code == 201
+    cat_inact = cat_inact_res.json()
+    tracker.category_ids.add(UUID(cat_inact["id"]))
+    assert (
+        client.patch(
+            f"/api/v1/categories/{cat_inact['id']}/status",
+            headers=admin_hdr,
+            json={"is_active": False},
+        ).status_code
+        == 200
+    )
+
+    # Staff can view; Manager can update categories
+    assert client.get(f"/api/v1/categories/{cat['id']}", headers=staff_hdr).status_code == 200
+    assert (
+        client.patch(
+            f"/api/v1/categories/{cat['id']}",
+            headers=mgr_hdr,
+            json={"description": "Manager update"},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.patch(
+            f"/api/v1/categories/{cat['id']}",
+            headers=staff_hdr,
+            json={"description": "Nope"},
+        ).status_code
+        == 403
+    )
+
+    # 3. Product validations (XOR category, mandatory image, URL check, unit check)
+    base_url = "https://placehold.co/600x400.png"
+    # No image -> 422
+    assert (
+        client.post(
+            "/api/v1/products",
+            headers=admin_hdr,
+            json={
+                "sku": f"NOIMG-{run_tag}",
+                "name": "No Img",
+                "category_id": cat["id"],
+                "unit_code": "KG",
+                "minimum_stock_threshold": "5",
+                "image_urls": [],
+            },
+        ).status_code
+        == 422
+    )
+    # HTML page URL -> 422
+    assert (
+        client.post(
+            "/api/v1/products",
+            headers=admin_hdr,
+            json={
+                "sku": f"HTMLIMG-{run_tag}",
+                "name": "Bad Img",
+                "category_id": cat["id"],
+                "unit_code": "KG",
+                "minimum_stock_threshold": "5",
+                "image_urls": ["https://example.com/page.html"],
+            },
+        ).status_code
+        == 422
+    )
+    # Both category_id and category_name -> 422
+    assert (
+        client.post(
+            "/api/v1/products",
+            headers=admin_hdr,
+            json={
+                "sku": f"XOR-{run_tag}",
+                "name": "Xor",
+                "category_id": cat["id"],
+                "category_name": cat_name,
+                "unit_code": "KG",
+                "minimum_stock_threshold": "5",
+                "image_urls": [base_url],
+            },
+        ).status_code
+        == 422
+    )
+    # Inactive category -> 400
+    assert (
+        client.post(
+            "/api/v1/products",
+            headers=admin_hdr,
+            json={
+                "sku": f"INACTCAT-{run_tag}",
+                "name": "Inact Cat",
+                "category_id": cat_inact["id"],
+                "unit_code": "KG",
+                "minimum_stock_threshold": "5",
+                "image_urls": [base_url],
+            },
+        ).status_code
+        == 400
+    )
+
+    # Staff cannot create products; Manager may create
+    assert (
+        client.post(
+            "/api/v1/products",
+            headers=staff_hdr,
+            json={
+                "sku": f"UNAUTH-{run_tag}",
+                "name": "Unauth",
+                "category_id": cat["id"],
+                "unit_code": "KG",
+                "minimum_stock_threshold": "5",
+                "image_urls": [base_url],
+            },
+        ).status_code
+        == 403
+    )
+
+    # Create valid product (with 2 images, second one primary)
+    sku1 = f"SKU1-{run_tag}"
+    r_p1 = client.post(
+        "/api/v1/products",
+        headers=admin_hdr,
+        json={
+            "sku": sku1,
+            "name": f"Test Flour {run_tag}",
+            "description": "Strict test product",
+            "category_id": cat["id"],
+            "unit_code": "KG",
+            "minimum_stock_threshold": "10.000",
+            "price": "50.00",
+            "image_urls": [base_url, f"{base_url}?v=2"],
+            "primary_image_index": 1,
+        },
+    )
+    assert r_p1.status_code == 201, r_p1.text
+    p1 = r_p1.json()
+    tracker.product_ids.add(UUID(p1["id"]))
+    assert p1["images"][1]["is_primary"] is True
+    assert p1["images"][0]["is_primary"] is False
+
+    # Duplicate SKU (case-insensitive) -> 409
+    assert (
+        client.post(
+            "/api/v1/products",
+            headers=admin_hdr,
+            json={
+                "sku": sku1.lower(),
+                "name": "Dup SKU",
+                "category_id": cat["id"],
+                "unit_code": "KG",
+                "minimum_stock_threshold": "1",
+                "image_urls": [base_url],
+            },
+        ).status_code
+        == 409
+    )
+
+    # Lookup by SKU + list/view for Staff
+    assert client.get(f"/api/v1/products/by-sku/{sku1.lower()}", headers=staff_hdr).status_code == 200
+    assert client.get(f"/api/v1/products/{p1['id']}", headers=staff_hdr).status_code == 200
+
+    # Image management: add, switch primary, delete 1, fail deleting last remaining image (409)
+    r_add_img = client.post(
+        f"/api/v1/products/{p1['id']}/images",
+        headers=admin_hdr,
+        json={"image_urls": [f"{base_url}?v=3"], "set_primary_index": 0},
+    )
+    assert r_add_img.status_code == 200
+    imgs = r_add_img.json()["product"]["images"]
+    assert len(imgs) == 3
+    assert imgs[2]["is_primary"] is True
+
+    # Delete first two images -> allowed
+    for img in imgs[:2]:
+        r_del_img = client.delete(
+            f"/api/v1/products/{p1['id']}/images/{img['id']}",
+            headers=admin_hdr,
+        )
+        assert r_del_img.status_code == 200
+    # Attempt to delete the last remaining image -> 409
+    last_img_id = imgs[2]["id"]
+    r_del_last = client.delete(
+        f"/api/v1/products/{p1['id']}/images/{last_img_id}",
+        headers=admin_hdr,
+    )
+    assert r_del_last.status_code == 409
+
+    # Hard-delete succeeds when product has NO stock & NO transaction history
+    r_del_prod = client.delete(f"/api/v1/products/{p1['id']}", headers=admin_hdr)
+    assert r_del_prod.status_code == 200
+    tracker.product_ids.discard(UUID(p1["id"]))
+    assert client.get(f"/api/v1/products/{p1['id']}", headers=admin_hdr).status_code == 404
+
+
+# =============================================================================
+# Modules 4 & 5: Inventory, Transfers, Negative Stock, History, Scoping
+# =============================================================================
+
+
+def test_modules4_and_5_full_stock_and_history_workflow(
+    client: TestClient, workflow_env: dict[str, Any], tracker: TestTracker, run_tag: str
+):
+    admin_hdr = workflow_env["admin"]["headers"]
+    mgr_a = workflow_env["mgr_a"]
+    mgr_b = workflow_env["mgr_b"]
+    staff_a = workflow_env["staff_a"]
+    staff_b = workflow_env["staff_b"]
+    w_a = workflow_env["w_a"]
+    w_b = workflow_env["w_b"]
+    wh_a_code = w_a["warehouse_code"]
+    wh_b_code = w_b["warehouse_code"]
+
+    # Setup category & 2 products (P_KG threshold=10, P_L threshold=5)
+    r_cat = client.post(
+        "/api/v1/categories",
+        headers=admin_hdr,
+        json={"name": f"InvCat_{run_tag}"},
+    )
+    assert r_cat.status_code == 201
+    cat_id = r_cat.json()["id"]
+    tracker.category_ids.add(UUID(cat_id))
+
+    base_url = "https://placehold.co/600x400.png"
+    sku_kg = f"INV-KG-{run_tag}"
+    sku_l = f"INV-L-{run_tag}"
+
+    r_pkg = client.post(
+        "/api/v1/products",
+        headers=admin_hdr,
+        json={
+            "sku": sku_kg,
+            "name": f"Sugar {run_tag}",
+            "category_id": cat_id,
+            "unit_code": "KG",
+            "minimum_stock_threshold": "10.000",
+            "price": "45.00",
+            "image_urls": [base_url],
+        },
+    )
+    assert r_pkg.status_code == 201
+    p_kg = r_pkg.json()
+    tracker.product_ids.add(UUID(p_kg["id"]))
+
+    r_pl = client.post(
+        "/api/v1/products",
+        headers=admin_hdr,
+        json={
+            "sku": sku_l,
+            "name": f"Oil {run_tag}",
+            "category_id": cat_id,
+            "unit_code": "L",
+            "minimum_stock_threshold": "5.000",
+            "price": "150.00",
+            "image_urls": [base_url],
+        },
+    )
+    assert r_pl.status_code == 201
+    p_l = r_pl.json()
+    tracker.product_ids.add(UUID(p_l["id"]))
+
+    # 1. Permission & scoping checks on stock writes
+    # Staff cannot stock-in, stock-out, adjust, or transfer
+    assert (
+        client.post(
+            "/api/v1/inventories/stock-in",
+            headers=staff_a["headers"],
+            json={"warehouse_code": wh_a_code, "sku": sku_kg, "quantity": 10},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            "/api/v1/inventories/stock-out",
+            headers=staff_a["headers"],
+            json={"warehouse_code": wh_a_code, "sku": sku_kg, "quantity": 1},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            "/api/v1/inventories/adjust",
+            headers=staff_a["headers"],
+            json={
+                "warehouse_code": wh_a_code,
+                "sku": sku_kg,
+                "quantity_delta": 1,
+                "reason": "test",
+            },
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            "/api/v1/inventories/transfers",
+            headers=staff_a["headers"],
+            json={
+                "source_warehouse_code": wh_a_code,
+                "destination_warehouse_code": wh_b_code,
+                "items": [{"sku": sku_kg, "quantity": 1}],
+            },
+        ).status_code
+        == 403
+    )
+
+    # Staff B is warehouse-scoped (can list own stock; cannot write to W_A)
+    assert client.get("/api/v1/inventories", headers=staff_b["headers"]).status_code == 200
+
+    # Manager A cannot stock-in to Warehouse B
+    assert (
+        client.post(
+            "/api/v1/inventories/stock-in",
+            headers=mgr_a["headers"],
+            json={"warehouse_code": wh_b_code, "sku": sku_kg, "quantity": 10},
+        ).status_code
+        == 403
+    )
+
+    # 2. Stock-in validation (XOR product_id/sku, qty > 0)
+    assert (
+        client.post(
+            "/api/v1/inventories/stock-in",
+            headers=mgr_a["headers"],
+            json={"warehouse_code": wh_a_code, "sku": sku_kg, "quantity": 0},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/api/v1/inventories/stock-in",
+            headers=mgr_a["headers"],
+            json={
+                "warehouse_code": wh_a_code,
+                "product_id": p_kg["id"],
+                "sku": sku_kg,
+                "quantity": 5,
+            },
+        ).status_code
+        == 422
+    )
+
+    # 3. Manager A performs Stock-In: +25 KG of p_kg, +12 L of p_l
+    r_in1 = client.post(
+        "/api/v1/inventories/stock-in",
+        headers=mgr_a["headers"],
+        json={"warehouse_code": wh_a_code, "sku": sku_kg, "quantity": "25.000", "notes": "PO-101"},
+    )
+    assert r_in1.status_code == 201, r_in1.text
+    in1 = r_in1.json()
+    assert Decimal(in1["inventory"]["current_stock"]) == Decimal("25.000")
+    assert in1["reference_number"].startswith("IN-")
+    inv_kg_id = in1["inventory"]["id"]
+    tx_in1_id = in1["transaction_id"]
+
+    r_in2 = client.post(
+        "/api/v1/inventories/stock-in",
+        headers=mgr_a["headers"],
+        json={"warehouse_code": wh_a_code, "product_id": p_l["id"], "quantity": "12.000"},
+    )
+    assert r_in2.status_code == 201
+
+    # Product unit_code cannot be changed while stock > 0 (409)
+    assert (
+        client.patch(
+            f"/api/v1/products/{p_kg['id']}",
+            headers=admin_hdr,
+            json={"unit_code": "G"},
+        ).status_code
+        == 409
+    )
+    # Product cannot be hard-deleted while stock/history exists (409)
+    assert client.delete(f"/api/v1/products/{p_kg['id']}", headers=admin_hdr).status_code == 409
+
+    # 4. Stock-Out: -10 KG -> leaves 15 KG; attempt -20 KG -> 409 negative stock blocked
+    r_out1 = client.post(
+        "/api/v1/inventories/stock-out",
+        headers=mgr_a["headers"],
+        json={"warehouse_code": wh_a_code, "sku": sku_kg, "quantity": "10.000", "notes": "SO-1"},
+    )
+    assert r_out1.status_code == 200
+    assert Decimal(r_out1.json()["inventory"]["current_stock"]) == Decimal("15.000")
+
+    r_out_neg = client.post(
+        "/api/v1/inventories/stock-out",
+        headers=mgr_a["headers"],
+        json={"warehouse_code": wh_a_code, "sku": sku_kg, "quantity": "20.000"},
+    )
+    assert r_out_neg.status_code == 409
+    assert "Currently available stock" in r_out_neg.json()["detail"]
+
+    # 5. Stock Adjustment: requires reason & non-zero delta; blocks negative
+    assert (
+        client.post(
+            "/api/v1/inventories/adjust",
+            headers=mgr_a["headers"],
+            json={"warehouse_code": wh_a_code, "sku": sku_kg, "quantity_delta": "0", "reason": "zero"},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/api/v1/inventories/adjust",
+            headers=mgr_a["headers"],
+            json={"warehouse_code": wh_a_code, "sku": sku_kg, "quantity_delta": "-1", "reason": "  "},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/api/v1/inventories/adjust",
+            headers=mgr_a["headers"],
+            json={"warehouse_code": wh_a_code, "sku": sku_kg, "quantity_delta": "-99", "reason": "bad"},
+        ).status_code
+        == 409
+    )
+    # Adjust -5.000 -> current_stock becomes 10.000 (exact threshold 10.000!)
+    r_adj = client.post(
+        "/api/v1/inventories/adjust",
+        headers=mgr_a["headers"],
+        json={
+            "warehouse_code": wh_a_code,
+            "sku": sku_kg,
+            "quantity_delta": "-5.000",
+            "reason": "Damaged bags",
+        },
+    )
+    assert r_adj.status_code == 200
+    assert Decimal(r_adj.json()["inventory"]["current_stock"]) == Decimal("10.000")
+
+    # 6. Multi-product Stock Transfer (W_A -> W_B)
+    # Same warehouse transfer -> 422
+    assert (
+        client.post(
+            "/api/v1/inventories/transfers",
+            headers=mgr_a["headers"],
+            json={
+                "source_warehouse_code": wh_a_code,
+                "destination_warehouse_code": wh_a_code,
+                "items": [{"sku": sku_kg, "quantity": "1"}],
+            },
+        ).status_code
+        == 422
+    )
+    # Manager A cannot transfer FROM Warehouse B
+    assert (
+        client.post(
+            "/api/v1/inventories/transfers",
+            headers=mgr_a["headers"],
+            json={
+                "source_warehouse_code": wh_b_code,
+                "destination_warehouse_code": wh_a_code,
+                "items": [{"sku": sku_kg, "quantity": "1"}],
+            },
+        ).status_code
+        == 403
+    )
+    # Atomic failure: item 1 has enough (2 KG <= 10), item 2 exceeds stock (999 L > 12) -> 409, NOTHING deducted!
+    r_trf_fail = client.post(
+        "/api/v1/inventories/transfers",
+        headers=mgr_a["headers"],
+        json={
+            "source_warehouse_code": wh_a_code,
+            "destination_warehouse_code": wh_b_code,
+            "reason": "Should rollback",
+            "items": [
+                {"sku": sku_kg, "quantity": "2.000"},
+                {"sku": sku_l, "quantity": "999.000"},
+            ],
+        },
+    )
+    assert r_trf_fail.status_code == 409
+    assert Decimal(client.get(f"/api/v1/inventories/{inv_kg_id}", headers=mgr_a["headers"]).json()["current_stock"]) == Decimal("10.000")
+
+    # Valid multi-item transfer: 4.000 KG of p_kg, 3.000 L of p_l
+    r_trf = client.post(
+        "/api/v1/inventories/transfers",
+        headers=mgr_a["headers"],
+        json={
+            "source_warehouse_code": wh_a_code,
+            "destination_warehouse_code": wh_b_code,
+            "reason": "Rebalance stock",
+            "items": [
+                {"sku": sku_kg, "quantity": "4.000"},
+                {"sku": sku_l, "quantity": "3.000"},
+            ],
+        },
+    )
+    assert r_trf.status_code == 201, r_trf.text
+    trf = r_trf.json()
+    tracker.transfer_ids.add(UUID(trf["id"]))
+    assert trf["reference_number"].startswith("TRF-")
+    assert len(trf["items"]) == 2
+
+    # Verify post-transfer balances:
+    # W_A: p_kg = 6.000 (< threshold 10 -> low stock!), p_l = 9.000
+    # W_B: p_kg = 4.000 (< threshold 10 -> low stock!), p_l = 3.000 (< threshold 5 -> low stock!)
+    r_wh_a_inv = client.get(f"/api/v1/warehouses/{w_a['id']}/inventories", headers=staff_a["headers"])
+    assert r_wh_a_inv.status_code == 200
+    by_sku_a = {row["sku"]: row for row in r_wh_a_inv.json()["items"]}
+    assert Decimal(by_sku_a[sku_kg]["current_stock"]) == Decimal("6.000")
+    assert by_sku_a[sku_kg]["is_low_stock"] is True
+    assert Decimal(by_sku_a[sku_l]["current_stock"]) == Decimal("9.000")
+    assert by_sku_a[sku_l]["is_low_stock"] is False
+
+    # Staff A cannot view W_B inventories
+    assert client.get(f"/api/v1/warehouses/{w_b['id']}/inventories", headers=staff_a["headers"]).status_code == 403
+    assert client.get(f"/api/v1/inventories?warehouse_code={wh_b_code}", headers=mgr_a["headers"]).status_code == 403
+
+    # Both Manager A (source) and Manager B (destination) can view the transfer
+    assert client.get(f"/api/v1/inventories/transfers/{trf['id']}", headers=mgr_a["headers"]).status_code == 200
+    assert client.get(f"/api/v1/inventories/transfers/{trf['id']}", headers=mgr_b["headers"]).status_code == 200
+
+    # 7. Inactive product/warehouse blocks stock operations
+    assert (
+        client.patch(
+            f"/api/v1/products/{p_l['id']}/status",
+            headers=admin_hdr,
+            json={"is_active": False},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            "/api/v1/inventories/stock-in",
+            headers=mgr_a["headers"],
+            json={"warehouse_code": wh_a_code, "sku": sku_l, "quantity": "1"},
+        ).status_code
+        == 400
+    )
+
+    # 8. Module 5: Transaction History verification
+    r_txs = client.get(
+        f"/api/v1/inventory-transactions?warehouse_code={wh_a_code}&sku={sku_kg}",
+        headers=staff_a["headers"],
+    )
+    assert r_txs.status_code == 200
+    txs = r_txs.json()["items"]
+    # Should have: TRANSFER OUT (-4), ADJUSTMENT (-5), OUT (-10), IN (+25)
+    assert len(txs) == 4
+    types_seen = [t["transaction_type"] for t in txs]
+    assert set(types_seen) == {"IN", "OUT", "ADJUSTMENT", "TRANSFER"}
+
+    # Check exact before/after/delta on each
+    by_type = {t["transaction_type"]: t for t in txs}
+    assert Decimal(by_type["IN"]["quantity_before"]) == Decimal("0.000")
+    assert Decimal(by_type["IN"]["quantity_after"]) == Decimal("25.000")
+    assert Decimal(by_type["IN"]["quantity_delta"]) == Decimal("25.000")
+    assert Decimal(by_type["OUT"]["quantity_before"]) == Decimal("25.000")
+    assert Decimal(by_type["OUT"]["quantity_after"]) == Decimal("15.000")
+    assert Decimal(by_type["ADJUSTMENT"]["quantity_before"]) == Decimal("15.000")
+    assert Decimal(by_type["ADJUSTMENT"]["quantity_after"]) == Decimal("10.000")
+    assert Decimal(by_type["TRANSFER"]["quantity_before"]) == Decimal("10.000")
+    assert Decimal(by_type["TRANSFER"]["quantity_after"]) == Decimal("6.000")
+    assert by_type["TRANSFER"]["transfer_direction"] == "OUT"
+    assert by_type["TRANSFER"]["transfer_id"] == trf["id"]
+
+    # Check destination transfer leg in W_B via Admin + transfer_id filter
+    r_trf_legs = client.get(
+        f"/api/v1/inventory-transactions?transfer_id={trf['id']}",
+        headers=admin_hdr,
+    )
+    assert r_trf_legs.status_code == 200
+    assert r_trf_legs.json()["total"] == 4  # 2 products * (OUT + IN)
+
+    # Scoping & immutability on transactions
+    assert (
+        client.get(
+            f"/api/v1/inventory-transactions?warehouse_code={wh_b_code}",
+            headers=mgr_a["headers"],
+        ).status_code
+        == 403
+    )
+    assert client.get(f"/api/v1/inventory-transactions/{tx_in1_id}", headers=mgr_b["headers"]).status_code == 404
+    assert client.get(f"/api/v1/inventory-transactions/{tx_in1_id}", headers=staff_a["headers"]).status_code == 200
+    assert (
+        client.get(
+            "/api/v1/inventory-transactions?transaction_type=INVALID",
+            headers=admin_hdr,
+        ).status_code
+        == 422
+    )
+    # Date filter
+    today_str = date.today().isoformat()
+    r_date = client.get(
+        f"/api/v1/inventory-transactions?date_from={today_str}&date_to={today_str}&sku={sku_kg}",
+        headers=admin_hdr,
+    )
+    assert r_date.status_code == 200
+    assert r_date.json()["total"] >= 5
+
+    # Append-only: no PATCH/PUT/DELETE on transactions
+    assert client.delete(f"/api/v1/inventory-transactions/{tx_in1_id}", headers=admin_hdr).status_code == 405
+    assert client.patch(f"/api/v1/inventory-transactions/{tx_in1_id}", headers=admin_hdr, json={}).status_code == 405
+
+
+def test_pdf_low_stock_reaches_or_falls_below_check(
+    client: TestClient, workflow_env: dict[str, Any], tracker: TestTracker, run_tag: str
+):
+    """PDF Page 3: 'Whenever the available stock in a warehouse reaches or falls below
+    the configured minimum stock quantity, display a warning indicator...'
+    """
+    admin_hdr = workflow_env["admin"]["headers"]
+    wh_code = workflow_env["w_a"]["warehouse_code"]
+
+    r_cat = client.post(
+        "/api/v1/categories",
+        headers=admin_hdr,
+        json={"name": f"LowEdgeCat_{run_tag}"},
+    )
+    assert r_cat.status_code == 201
+    cat_id = r_cat.json()["id"]
+    tracker.category_ids.add(UUID(cat_id))
+
+    sku = f"LOWEDGE-{run_tag}"
+    r_p = client.post(
+        "/api/v1/products",
+        headers=admin_hdr,
+        json={
+            "sku": sku,
+            "name": f"Low Edge {run_tag}",
+            "category_id": cat_id,
+            "unit_code": "UNIT",
+            "minimum_stock_threshold": "10.000",
+            "image_urls": ["https://placehold.co/600x400.png"],
+        },
+    )
+    assert r_p.status_code == 201
+    tracker.product_ids.add(UUID(r_p.json()["id"]))
+
+    # Stock-in exact threshold quantity (10.000 == 10.000)
+    r_in = client.post(
+        "/api/v1/inventories/stock-in",
+        headers=admin_hdr,
+        json={"warehouse_code": wh_code, "sku": sku, "quantity": "10.000"},
+    )
+    assert r_in.status_code == 201
+    inv_row = r_in.json()["inventory"]
+    assert inv_row["is_low_stock"] is True, (
+        "PDF requirement mismatch: current_stock == minimum_stock_threshold (10 == 10) "
+        "returned is_low_stock=False (code uses '<' instead of '<=')."
+    )

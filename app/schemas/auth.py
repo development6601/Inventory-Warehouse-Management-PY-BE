@@ -1,50 +1,22 @@
 from __future__ import annotations
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, EmailStr, Field, field_validator
 
 from app.schemas.common import (
     validate_email_value,
     validate_password_value,
-    validate_phone_value,
 )
 
 
-class RegisterRequest(BaseModel):
-    name: str = Field(min_length=1, max_length=150)
-    # Length/format owned by validate_email_value (clear @ / domain messages)
-    email: str = Field(max_length=255)
-    phone: str = Field(min_length=7, max_length=20)
-    password: str
-    address: str | None = None
-
-    @field_validator("email")
-    @classmethod
-    def email_rules(cls, value: str) -> str:
-        return validate_email_value(value)
-
-    @field_validator("password")
-    @classmethod
-    def password_rules(cls, value: str) -> str:
-        return validate_password_value(value)
-
-    @field_validator("name")
-    @classmethod
-    def strip_name(cls, value: str) -> str:
-        return value.strip()
-
-    @field_validator("phone")
-    @classmethod
-    def phone_rules(cls, value: str) -> str:
-        return validate_phone_value(value)
-
-
 class LoginRequest(BaseModel):
-    email: str = Field(max_length=255)
+    email: EmailStr = Field(max_length=255)
     password: str = Field(min_length=1)
 
-    @field_validator("email")
+    @field_validator("email", mode="before")
     @classmethod
-    def email_rules(cls, value: str) -> str:
+    def email_rules(cls, value: object) -> object:
+        if not isinstance(value, str):
+            return value
         return validate_email_value(value)
 
     @field_validator("password")
@@ -74,11 +46,13 @@ class ChangePasswordRequest(BaseModel):
 
 
 class ForgotPasswordRequest(BaseModel):
-    email: str = Field(max_length=255)
+    email: EmailStr = Field(max_length=255)
 
-    @field_validator("email")
+    @field_validator("email", mode="before")
     @classmethod
-    def email_rules(cls, value: str) -> str:
+    def email_rules(cls, value: object) -> object:
+        if not isinstance(value, str):
+            return value
         return validate_email_value(value)
 
 
@@ -90,26 +64,6 @@ class ResetPasswordRequest(BaseModel):
     @classmethod
     def password_rules(cls, value: str) -> str:
         return validate_password_value(value)
-
-
-class UpdateMeRequest(BaseModel):
-    name: str | None = Field(default=None, min_length=1, max_length=150)
-    phone: str | None = Field(default=None, min_length=7, max_length=20)
-    address: str | None = None
-
-    @field_validator("name")
-    @classmethod
-    def strip_optional_name(cls, value: str | None) -> str | None:
-        if value is None:
-            return value
-        return value.strip()
-
-    @field_validator("phone")
-    @classmethod
-    def phone_rules(cls, value: str | None) -> str | None:
-        if value is None:
-            return value
-        return validate_phone_value(value)
 
 
 class ForgotPasswordResponse(BaseModel):

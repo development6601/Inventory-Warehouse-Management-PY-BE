@@ -14,6 +14,7 @@ from app.models.constants import RoleCode
 from app.schemas.users import (
     AdminCreateUserRequest,
     AdminUpdateUserRequest,
+    UpdateMeRequest,
     UserListResponse,
     UserStatusResponse,
 )
@@ -63,6 +64,30 @@ def _get_warehouse_by_code(db: Session, warehouse_code: str) -> Warehouse:
             detail="Cannot assign users to an inactive warehouse.",
         )
     return warehouse
+
+
+def get_me(db: Session, user_id: UUID):
+    user = _load_user(db, user_id)
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User not found.",
+        )
+    return serialize_user(user)
+
+
+def update_me(db: Session, user: User, payload: UpdateMeRequest):
+    if payload.name is not None:
+        user.name = payload.name.strip()
+    if payload.phone is not None:
+        user.phone = payload.phone.strip()
+    if payload.address is not None:
+        user.address = payload.address
+    db.add(user)
+    db.commit()
+    refreshed = _load_user(db, user.id)
+    assert refreshed is not None
+    return serialize_user(refreshed)
 
 
 def admin_create_user(db: Session, payload: AdminCreateUserRequest):
@@ -219,17 +244,26 @@ def admin_update_user(
                 )
             )
         elif user.warehouse_assignment.warehouse_id != warehouse.id:
-            # One warehouse only: move by replacing assignment
-            db.delete(user.warehouse_assignment)
-            db.flush()
-            db.add(
-                UserWarehouse(
-                    user_id=user.id,
-                    warehouse_id=warehouse.id,
-                )
-            )
+            # One warehouse only: move in place (avoids deleted-instance flush errors)
+            user.warehouse_assignment.warehouse_id = warehouse.id
+            db.add(user.warehouse_assignment)
 
     db.add(user)
+    db.flush()
+
+    # Manager/Staff must always have exactly one warehouse (no independent users).
+    refreshed = _load_user(db, user.id)
+    assert refreshed is not None
+    if refreshed.role.code in (RoleCode.MANAGER, RoleCode.STAFF):
+        if refreshed.warehouse_assignment is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    "Manager and Staff must be assigned to a warehouse. "
+                    "Provide warehouse_code."
+                ),
+            )
+
     db.commit()
     updated = _load_user(db, user.id)
     assert updated is not None

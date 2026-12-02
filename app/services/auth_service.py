@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
 from fastapi import HTTPException, status
@@ -17,28 +17,16 @@ from app.core.security import (
     hash_token,
     verify_password,
 )
-from app.models import PasswordResetToken, RefreshToken, Role, User, UserWarehouse
+from app.models import PasswordResetToken, RefreshToken, User, UserWarehouse
 from app.models.constants import RoleCode
 from app.schemas.auth import (
     ChangePasswordRequest,
     ForgotPasswordResponse,
     LoginRequest,
-    RegisterRequest,
     ResetPasswordRequest,
-    UpdateMeRequest,
 )
 from app.schemas.common import AuthTokenResponse, AccessTokenResponse, MessageResponse
-from app.services.user_serializers import serialize_token_user, serialize_user
-
-
-def _get_role(db: Session, code: str) -> Role:
-    role = db.scalar(select(Role).where(Role.code == code))
-    if role is None:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="System roles are not configured. Please contact support.",
-        )
-    return role
+from app.services.user_serializers import serialize_token_user
 
 
 def _load_user_by_email(db: Session, email: str) -> User | None:
@@ -99,32 +87,6 @@ def _issue_tokens(db: Session, user: User) -> AuthTokenResponse:
     )
 
 
-def register_user(db: Session, payload: RegisterRequest):
-    existing = _load_user_by_email(db, str(payload.email))
-    if existing is not None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="An account with this email already exists.",
-        )
-
-    staff_role = _get_role(db, RoleCode.STAFF)
-    user = User(
-        role_id=staff_role.id,
-        name=payload.name.strip(),
-        email=str(payload.email).lower(),
-        phone=payload.phone.strip(),
-        address=payload.address,
-        password_hash=hash_password(payload.password),
-        joining_date=date.today(),
-        is_active=True,
-    )
-    db.add(user)
-    db.commit()
-    user = _load_user_by_id(db, user.id)
-    assert user is not None
-    return serialize_user(user)
-
-
 def login_user(db: Session, payload: LoginRequest) -> AuthTokenResponse:
     user = _load_user_by_email(db, str(payload.email))
     if user is None or not verify_password(payload.password, user.password_hash):
@@ -140,6 +102,17 @@ def login_user(db: Session, payload: LoginRequest) -> AuthTokenResponse:
                 "Please contact your administrator."
             ),
         )
+
+    # Manager/Staff must always have a warehouse (Admin may have none).
+    if user.role.code in (RoleCode.MANAGER, RoleCode.STAFF):
+        if user.warehouse_assignment is None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "This account has no warehouse assignment. "
+                    "Please contact your administrator."
+                ),
+            )
 
     user.last_login_at = datetime.now(timezone.utc)
     db.add(user)
@@ -318,27 +291,3 @@ def reset_password(db: Session, payload: ResetPasswordRequest) -> MessageRespons
     )
     db.commit()
     return MessageResponse(message="Password has been reset successfully.")
-
-
-def update_me(db: Session, user: User, payload: UpdateMeRequest):
-    if payload.name is not None:
-        user.name = payload.name.strip()
-    if payload.phone is not None:
-        user.phone = payload.phone.strip()
-    if payload.address is not None:
-        user.address = payload.address
-    db.add(user)
-    db.commit()
-    refreshed = _load_user_by_id(db, user.id)
-    assert refreshed is not None
-    return serialize_user(refreshed)
-
-
-def get_me(db: Session, user_id: UUID):
-    user = _load_user_by_id(db, user_id)
-    if user is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="User not found.",
-        )
-    return serialize_user(user)

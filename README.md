@@ -13,22 +13,23 @@ FastAPI backend for multi-warehouse inventory: users/roles, warehouses, products
 ## Modules (complete)
 
 ### Module 1 — Auth & User Management
-- Register (always STAFF), login, refresh, logout, change/forgot/reset password, `GET`/`PATCH /auth/me`
-- Admin create Manager/Staff with warehouse; list/get/update/activate users
+- **Auth:** login, refresh, logout, change/forgot/reset password (no public register)
+- **Users:** `GET`/`PATCH /users/me` (own profile); Admin create/list/update/activate via `/users`
+- Admin creates Manager/Staff with **required** warehouse; move warehouse via `PATCH /users/{id}`
 - Roles: `ADMIN` / `MANAGER` / `STAFF` with seed RBAC permissions
-- One user → at most one warehouse
+- Manager/Staff always have exactly one warehouse (no orphan users)
 - **Role permissions (stretch):** Admin can list the catalog and assign/remove permissions on roles (no permission-create; catalog is seed-owned)
-- **Forgot-password:** always returns `reset_token` in JSON when the account exists; optional SMTP email is best-effort when configured later
+- **Forgot-password:** returns `reset_token` in JSON when the account exists; optional SMTP email is best-effort when configured later
 
 ### Module 2 — Product Management
 - Categories: CRUD + activate/deactivate
 - Units: fixed in code (`G`, `KG`, `L`, `UNIT`) via `GET /units` (no units table)
 - Products: create/update/status/delete, images (URL-only), by-SKU lookup
-- Global catalog; company-wide unique SKU; Admin writes, Manager/Staff list/view
+- Global catalog; company-wide unique SKU; Admin + Manager create/update/status; Staff list/view; delete Admin-only
 
 ### Module 3 — Warehouse Management
 - Create/list/get/update/status warehouses (auto `W{n}` codes)
-- Assign/unassign users; managers on warehouse detail
+- Read-only roster: `GET /warehouses/{id}/users` (membership set on Admin user create/update)
 - Warehouse-wise inventory: `GET /api/v1/warehouses/{id}/inventories`
 
 ### Module 4 — Inventory Management
@@ -91,23 +92,22 @@ Seed source: `app/db/seed_data.py`. **Y** = has permission · **—** = no.
 | user.view | Y | Y | Y |
 | user.update | Y | — | — |
 | user.activate | Y | — | — |
-| user.assign_warehouse | Y | Y | — |
 | warehouse.create | Y | — | — |
-| warehouse.list | Y | Y | Y |
+| warehouse.list | Y | Y | — |
 | warehouse.view | Y | Y | Y |
 | warehouse.update | Y | — | — |
 | warehouse.status | Y | — | — |
 | warehouse.list_users | Y | Y | — |
-| category.create | Y | — | — |
+| category.create | Y | Y | — |
 | category.list | Y | Y | Y |
 | category.view | Y | Y | Y |
-| category.update | Y | — | — |
+| category.update | Y | Y | — |
 | category.status | Y | — | — |
-| product.create | Y | — | — |
+| product.create | Y | Y | — |
 | product.list | Y | Y | Y |
 | product.view | Y | Y | Y |
-| product.update | Y | — | — |
-| product.status | Y | — | — |
+| product.update | Y | Y | — |
+| product.status | Y | Y | — |
 | product.delete | Y | — | — |
 | unit.list | Y | Y | Y |
 | inventory.list | Y | Y | Y |
@@ -127,7 +127,7 @@ Seed source: `app/db/seed_data.py`. **Y** = has permission · **—** = no.
 | report.movements | Y | — | — |
 | permission.manage | Y | — | — |
 
-**Notes:** Manager/Staff stock and history are warehouse-scoped. Staff cannot mutate stock. Staff have no alert inbox (use inventory low-stock flag). Reports are Admin-only. `permission.manage` gates role-permission admin APIs.
+**Notes:** Manager/Staff warehouse, stock, alerts, and history are warehouse-scoped (own warehouse only). Staff has no `warehouse.list` (use `/users/me` + `warehouse.view`). Staff cannot mutate stock or see the alert inbox (`is_low_stock` on inventory). Category/product writes for Manager are company-wide (shared catalog). `category.status` and `product.delete` stay Admin-only. Reports are Admin-only. `permission.manage` gates role-permission admin APIs.
 
 ### Role permission APIs (Admin, `permission.manage`)
 
@@ -137,7 +137,7 @@ Seed source: `app/db/seed_data.py`. **Y** = has permission · **—** = no.
 | `POST` | `/api/v1/roles/{role_code}/permissions` | Assign one or more: `{ "permissions": ["inventory.stock_in"] }` |
 | `DELETE` | `/api/v1/roles/{role_code}/permissions` | Remove one or more (same body). Cannot remove `permission.manage` from ADMIN |
 
-Seed remains additive: re-running seed re-adds map entries you removed. Permanent defaults → update `ROLE_PERMISSION_MAP` in `app/db/seed_data.py`.
+Re-running seed syncs each role to `ROLE_PERMISSION_MAP` in `app/db/seed_data.py` (adds missing links and removes extras). Permanent defaults → edit that map, then seed.
 
 ### Forgot-password SMTP (optional, later)
 
@@ -191,8 +191,25 @@ Admin: existing `admin@test.com` (or create Admin via `python -m app.scripts.cre
 
 - Access token on every protected API (`Authorization: Bearer …`).
 - Refresh via `POST /api/v1/auth/refresh` after access expires.
-- After Admin assigns warehouse/role, call `GET /api/v1/auth/me` (or login again).
+- Own profile: `GET` / `PATCH /api/v1/users/me`.
+- Only Admin creates users (`POST /api/v1/users` with `warehouse_code`). No public register.
 
-## Password rules
+## Frontend
 
-Min 8 characters, with uppercase, lowercase, number, and special character. Change-password requires a different new password.
+Static UI in `frontend/`. Serve it (e.g. `python -m http.server 5500` from the project root) and open `http://127.0.0.1:5500/frontend/login.html`. Hard-refresh (Ctrl+F5) after API/UI changes. Profile uses `GET`/`PATCH /users/me`.
+
+## Password / email / phone rules
+
+Shared validators in `app/schemas/common.py` apply on Admin user create/update, login, forgot/reset, and profile update where those fields appear.
+
+- **Password:** min 8 chars with uppercase, lowercase, number, and special character. Change-password requires a different new password.
+- **Email:** must include `@` and a domain with a dot (normalized to lowercase).
+- **Phone (any country):**
+  - Local (no `+`): 10–15 digits (spaces/dashes allowed in input).
+  - International: start with `+`, then 8–15 digits (E.164-style), e.g. `+919876543210`, `+1 202-555-0182`, `+44 7911 123456`.
+
+## Tests
+
+```powershell
+pytest tests/test_api_e2e.py -q
+```

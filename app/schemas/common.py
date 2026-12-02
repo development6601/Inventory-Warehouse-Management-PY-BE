@@ -78,12 +78,16 @@ def validate_email_value(value: str) -> str:
 
 
 def validate_phone_value(value: str) -> str:
-    """Accept local numbers or +country-code numbers; store a cleaned form.
+    """Accept local or international (+country) numbers; store a cleaned form.
 
-    Examples of valid values:
+    International (any country): start with +, then 8–15 digits (E.164-style).
+    Local (no +): 10–15 digits. Spaces, dashes, and parentheses are ignored.
+
+    Examples:
     - 9876543210
     - +919876543210
     - +1 202-555-0182
+    - +44 7911 123456
     """
     cleaned = value.strip()
     if not cleaned:

@@ -56,12 +56,6 @@ PERMISSIONS: list[dict[str, str]] = [
         "description": "Activate or deactivate users",
     },
     {
-        "name": "user.assign_warehouse",
-        "module": "user",
-        "action": "assign_warehouse",
-        "description": "Assign user to warehouse as Staff or Manager",
-    },
-    {
         "name": "warehouse.create",
         "module": "warehouse",
         "action": "create",
@@ -272,14 +266,18 @@ ROLE_PERMISSION_MAP: dict[str, list[str]] = {
     RoleCode.ADMIN: [p["name"] for p in PERMISSIONS],
     RoleCode.MANAGER: [
         "user.view",
-        "user.assign_warehouse",
         "warehouse.list",
         "warehouse.view",
         "warehouse.list_users",
+        "category.create",
         "category.list",
         "category.view",
+        "category.update",
+        "product.create",
         "product.list",
         "product.view",
+        "product.update",
+        "product.status",
         "unit.list",
         "inventory.list",
         "inventory.view",
@@ -294,7 +292,8 @@ ROLE_PERMISSION_MAP: dict[str, list[str]] = {
     ],
     RoleCode.STAFF: [
         "user.view",
-        "warehouse.list",
+        # No warehouse.list: Staff learns their warehouse from /users/me
+        # and may open detail via warehouse.view (own warehouse only).
         "warehouse.view",
         "category.list",
         "category.view",

@@ -13,12 +13,23 @@ app = FastAPI(
     title=settings.app_name,
     version="1.0.0",
     debug=settings.debug,
+    description="Inventory & Warehouse Management API.",
+    openapi_tags=[
+        {
+            "name": "Auth",
+            "description": "Login, tokens, and password flows.",
+        },
+        {
+            "name": "Users",
+            "description": "Own profile (/users/me) and Admin user management.",
+        },
+    ],
 )
 
 # Local HTML UI may run on any localhost port (Live Server, http.server, etc.)
 app.add_middleware(
     CORSMiddleware,
-    allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?",
+    allow_origin_regex=r"https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

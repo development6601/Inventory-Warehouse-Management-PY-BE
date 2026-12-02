@@ -83,11 +83,19 @@ def _upsert_role_permissions(
     db: Session,
     roles_by_code: dict[str, Role],
     permissions_by_name: dict[str, Permission],
-) -> int:
+) -> tuple[int, int]:
+    """Sync role↔permission links to ROLE_PERMISSION_MAP (add missing, drop extras)."""
     created = 0
+    removed = 0
+    name_by_permission_id = {
+        permission.id: name for name, permission in permissions_by_name.items()
+    }
+
     for role_code, permission_names in ROLE_PERMISSION_MAP.items():
         role = roles_by_code[role_code]
-        for permission_name in permission_names:
+        wanted = set(permission_names)
+
+        for permission_name in wanted:
             permission = permissions_by_name[permission_name]
             existing = db.scalar(
                 select(RolePermission).where(
@@ -103,8 +111,17 @@ def _upsert_role_permissions(
                     )
                 )
                 created += 1
+
+        for link in db.scalars(
+            select(RolePermission).where(RolePermission.role_id == role.id)
+        ).all():
+            perm_name = name_by_permission_id.get(link.permission_id)
+            if perm_name not in wanted:
+                db.delete(link)
+                removed += 1
+
     db.flush()
-    return created
+    return created, removed
 
 
 def _prune_removed_permissions(db: Session) -> int:
@@ -129,7 +146,7 @@ def _prune_removed_permissions(db: Session) -> int:
 def seed_rbac(db: Session) -> None:
     roles_by_code = _upsert_roles(db)
     permissions_by_name = _upsert_permissions(db)
-    links_created = _upsert_role_permissions(
+    links_created, links_removed = _upsert_role_permissions(
         db,
         roles_by_code,
         permissions_by_name,
@@ -139,6 +156,7 @@ def seed_rbac(db: Session) -> None:
     print(f"Roles upserted: {len(roles_by_code)}")
     print(f"Permissions upserted: {len(permissions_by_name)}")
     print(f"Role-permission links created this run: {links_created}")
+    print(f"Role-permission links removed this run: {links_removed}")
     print(f"Stale permissions pruned: {pruned}")
     for code, role in roles_by_code.items():
         n = db.scalar(
