@@ -219,14 +219,16 @@ def forgot_password(db: Session, email: str) -> ForgotPasswordResponse:
         "If an account exists for this email, you will receive password reset "
         "instructions shortly."
     )
-    unavailable = "Password reset email is temporarily unavailable."
 
     if not settings.smtp_configured or not (
         settings.password_reset_base_url or ""
     ).strip():
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=unavailable,
+            detail=(
+                "Password reset is not configured on the server "
+                "(SMTP and PASSWORD_RESET_BASE_URL required)."
+            ),
         )
 
     user = _load_user_by_email(db, email)
@@ -258,7 +260,10 @@ def forgot_password(db: Session, email: str) -> ForgotPasswordResponse:
     except EmailSendError:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=unavailable,
+            detail=(
+                "Failed to send password reset email. "
+                "Check SMTP_USER / SMTP_PASSWORD (Gmail App Password) on Render logs."
+            ),
         ) from None
 
     return ForgotPasswordResponse(message=generic_message)

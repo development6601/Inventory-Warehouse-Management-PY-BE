@@ -16,6 +16,11 @@ class EmailSendError(Exception):
     """Raised when SMTP is configured but the message could not be sent."""
 
 
+def _smtp_password() -> str:
+    # Gmail app passwords are often pasted with spaces; either form is accepted.
+    return (settings.smtp_password or "").replace(" ", "")
+
+
 def send_password_reset_email(*, to_email: str, reset_token: str) -> None:
     """Email a time-limited reset link. Never includes a bare token without the link."""
     if not settings.smtp_configured:
@@ -49,15 +54,52 @@ def send_password_reset_email(*, to_email: str, reset_token: str) -> None:
     message["To"] = to_email
     message.set_content(body)
 
+    user = (settings.smtp_user or "").strip()
+    password = _smtp_password()
+
     try:
-        with smtplib.SMTP(host, settings.smtp_port, timeout=30) as smtp:
-            if settings.smtp_use_tls:
-                smtp.starttls()
-            user = (settings.smtp_user or "").strip()
-            password = settings.smtp_password or ""
-            if user:
-                smtp.login(user, password)
-            smtp.send_message(message)
+        _send_via_smtp(host=host, message=message, user=user, password=password)
     except Exception as exc:  # noqa: BLE001 — surface as EmailSendError to API layer
         logger.exception("Failed to send password reset email to %s", to_email)
         raise EmailSendError("Failed to send password reset email.") from exc
+
+
+def _send_via_smtp(
+    *,
+    host: str,
+    message: EmailMessage,
+    user: str,
+    password: str,
+) -> None:
+    """Prefer STARTTLS on configured port; fall back to SMTP_SSL :465 for Gmail/cloud hosts."""
+    port = settings.smtp_port
+    last_error: Exception | None = None
+
+    try:
+        with smtplib.SMTP(host, port, timeout=30) as smtp:
+            if settings.smtp_use_tls:
+                smtp.starttls()
+            if user:
+                smtp.login(user, password)
+            smtp.send_message(message)
+        return
+    except Exception as exc:  # noqa: BLE001
+        last_error = exc
+        logger.warning(
+            "SMTP STARTTLS send failed on %s:%s (%s); trying SSL 465",
+            host,
+            port,
+            type(exc).__name__,
+        )
+
+    try:
+        with smtplib.SMTP_SSL(host, 465, timeout=30) as smtp:
+            if user:
+                smtp.login(user, password)
+            smtp.send_message(message)
+        return
+    except Exception as exc:  # noqa: BLE001
+        last_error = exc
+
+    assert last_error is not None
+    raise last_error
