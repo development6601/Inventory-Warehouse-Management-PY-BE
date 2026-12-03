@@ -438,42 +438,55 @@ def test_module1_admin_create_user_and_auth_lifecycle(
     assert r_patch_me.json()["name"] == f"Renamed {run_tag}"
     assert r_patch_me.json()["phone"] == "9123456789"
 
-    # 6. Refresh token returns new access token (refresh stays valid)
+    # 6. Refresh rotation: both tokens returned; used refresh must not stay valid
     r_ref = client.post("/api/v1/auth/refresh", json={"refresh_token": refresh1})
     assert r_ref.status_code == 200
-    access2 = r_ref.json()["access_token"]
+    ref_body = r_ref.json()
+    access2 = ref_body["access_token"]
+    refresh2 = ref_body["refresh_token"]
+    assert refresh2 and refresh2 != refresh1
     assert client.get("/api/v1/users/me", headers=_auth_header(access2)).status_code == 200
+
+    # Rotate again with the new refresh (still no reuse of old tokens yet —
+    # calling a rotated refresh would revoke all sessions via reuse detection).
+    r_ref2 = client.post("/api/v1/auth/refresh", json={"refresh_token": refresh2})
+    assert r_ref2.status_code == 200
+    access2b = r_ref2.json()["access_token"]
+    refresh2b = r_ref2.json()["refresh_token"]
+    assert refresh2b != refresh2
+    assert client.get("/api/v1/users/me", headers=_auth_header(access2b)).status_code == 200
 
     # 7. Change password -> same password rejected; valid change revokes old JWT + old refresh
     r_same_pw = client.post(
         "/api/v1/auth/change-password",
-        headers=_auth_header(access2),
+        headers=_auth_header(access2b),
         json={"old_password": TEST_PASSWORD, "new_password": TEST_PASSWORD},
     )
     assert r_same_pw.status_code == 400
 
     r_bad_old = client.post(
         "/api/v1/auth/change-password",
-        headers=_auth_header(access2),
+        headers=_auth_header(access2b),
         json={"old_password": "Wrong@1234", "new_password": ALT_PASSWORD},
     )
     assert r_bad_old.status_code == 400
 
     r_chg = client.post(
         "/api/v1/auth/change-password",
-        headers=_auth_header(access2),
+        headers=_auth_header(access2b),
         json={"old_password": TEST_PASSWORD, "new_password": ALT_PASSWORD},
     )
     assert r_chg.status_code == 200
     access3 = r_chg.json()["access_token"]
     refresh3 = r_chg.json()["refresh_token"]
 
-    # Old access JWT invalidated via token_version; old refresh token revoked
+    # Old access JWT invalidated via token_version; new session works
     assert client.get("/api/v1/users/me", headers=_auth_header(access1)).status_code == 401
-    assert client.post("/api/v1/auth/refresh", json={"refresh_token": refresh1}).status_code == 401
     assert client.get("/api/v1/users/me", headers=_auth_header(access3)).status_code == 200
 
-    # 8. Logout revokes refresh3
+    # 8. Logout revokes refresh3; previous rotated refreshes also stay dead
+    # (do not call already-revoked refreshes before logout — reuse detection
+    # would revoke the current refresh3 as stolen-token protection).
     r_out = client.post(
         "/api/v1/auth/logout",
         headers=_auth_header(access3),
@@ -481,9 +494,12 @@ def test_module1_admin_create_user_and_auth_lifecycle(
     )
     assert r_out.status_code == 200
     assert client.post("/api/v1/auth/refresh", json={"refresh_token": refresh3}).status_code == 401
+    assert client.post("/api/v1/auth/refresh", json={"refresh_token": refresh1}).status_code == 401
+    assert client.post("/api/v1/auth/refresh", json={"refresh_token": refresh2}).status_code == 401
+    assert client.post("/api/v1/auth/refresh", json={"refresh_token": refresh2b}).status_code == 401
 
     # 9. Forgot & Reset password flow (token only via email; mock capture for e2e)
-    # Requires SMTP + PASSWORD_RESET_BASE_URL configured in the test environment.
+    # Requires Resend env (RESEND_API_KEY, EMAIL_FROM, FRONTEND_URL); send is mocked.
     r_unknown = client.post(
         "/api/v1/auth/forgot-password",
         json={"email": f"nobody_{run_tag}@example.com"},
@@ -499,25 +515,28 @@ def test_module1_admin_create_user_and_auth_lifecycle(
 
     from unittest.mock import patch
 
-    with patch(
-        "app.services.email_service.send_password_reset_email",
-        side_effect=_capture_reset_email,
+    with (
+        patch(
+            "app.services.email_service.send_password_reset_email",
+            side_effect=_capture_reset_email,
+        ),
+        patch("app.services.email_service.send_password_changed_email"),
     ):
         r_forgot = client.post(
             "/api/v1/auth/forgot-password",
             json={"email": staff_email},
         )
-    assert r_forgot.status_code == 200, r_forgot.text
-    assert "reset_token" not in r_forgot.json()
-    reset_tok = captured.get("reset_token")
-    assert reset_tok is not None
-    assert captured.get("to_email") == staff_email.lower()
+        assert r_forgot.status_code == 200, r_forgot.text
+        assert "reset_token" not in r_forgot.json()
+        reset_tok = captured.get("reset_token")
+        assert reset_tok is not None
+        assert captured.get("to_email") == staff_email.lower()
 
-    r_reset = client.post(
-        "/api/v1/auth/reset-password",
-        json={"token": reset_tok, "new_password": TEST_PASSWORD},
-    )
-    assert r_reset.status_code == 200
+        r_reset = client.post(
+            "/api/v1/auth/reset-password",
+            json={"token": reset_tok, "new_password": TEST_PASSWORD},
+        )
+        assert r_reset.status_code == 200
 
     # Replay same reset token -> 400
     assert (
@@ -539,6 +558,90 @@ def test_module1_admin_create_user_and_auth_lifecycle(
         ).status_code
         == 200
     )
+
+
+def test_module1_refresh_rotation_reuse_detection(
+    client: TestClient,
+    tracker: TestTracker,
+    run_tag: str,
+    bootstrap_admin: dict[str, Any],
+):
+    """Rotated refresh reuse must 401 and revoke other active sessions.
+
+    Uses auth_service directly for the reuse step so we can set up two
+    sessions without burning the login rate limit.
+    """
+    from fastapi import HTTPException
+
+    from app.services import auth_service
+
+    admin_hdr = _auth_header(bootstrap_admin["access_token"])
+    wh = client.post(
+        "/api/v1/warehouses",
+        headers=admin_hdr,
+        json={"name": f"Reuse WH {run_tag}", "location": "City Reuse"},
+    )
+    assert wh.status_code == 201, wh.text
+    tracker.warehouse_ids.add(UUID(wh.json()["id"]))
+
+    email = f"reuse_staff_{run_tag}@example.com"
+    r_create = client.post(
+        "/api/v1/users",
+        headers=admin_hdr,
+        json={
+            "name": f"Reuse Staff {run_tag}",
+            "email": email,
+            "phone": "9111222333",
+            "password": TEST_PASSWORD,
+            "role": "STAFF",
+            "warehouse_code": wh.json()["warehouse_code"],
+        },
+    )
+    assert r_create.status_code == 201, r_create.text
+    tracker.user_ids.add(UUID(r_create.json()["id"]))
+
+    # Two sessions without HTTP login (avoids shared 5/min login rate limit)
+    with SessionLocal() as db:
+        user = db.scalar(select(User).where(func.lower(User.email) == email.lower()))
+        assert user is not None
+        user_id = user.id
+        user = auth_service._load_user_by_id(db, user_id)
+        assert user is not None
+        refresh_a = auth_service._issue_tokens(db, user).refresh_token
+        user = auth_service._load_user_by_id(db, user_id)
+        assert user is not None
+        refresh_b = auth_service._issue_tokens(db, user).refresh_token
+
+    # Rotate session A — both tokens returned; A1 becomes revoked
+    with SessionLocal() as db:
+        rotated = auth_service.refresh_access_token(db, refresh_a)
+    assert rotated.refresh_token and rotated.refresh_token != refresh_a
+    refresh_a2 = rotated.refresh_token
+    assert rotated.access_token
+
+    # Reuse rotated A1 → 401 and revoke ALL (including B and A2)
+    with SessionLocal() as db:
+        with pytest.raises(HTTPException) as exc_info:
+            auth_service.refresh_access_token(db, refresh_a)
+        assert exc_info.value.status_code == 401
+
+        assert (
+            db.scalar(
+                select(func.count())
+                .select_from(RefreshToken)
+                .where(
+                    RefreshToken.user_id == user_id,
+                    RefreshToken.revoked_at.is_(None),
+                )
+            )
+            == 0
+        )
+
+    with SessionLocal() as db:
+        with pytest.raises(HTTPException):
+            auth_service.refresh_access_token(db, refresh_a2)
+        with pytest.raises(HTTPException):
+            auth_service.refresh_access_token(db, refresh_b)
 
 
 def test_module1_international_phone_on_admin_create(

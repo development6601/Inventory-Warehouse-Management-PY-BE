@@ -20,7 +20,7 @@ FastAPI backend for multi-warehouse inventory: users/roles, warehouses, products
 - Roles: `ADMIN` / `MANAGER` / `STAFF` with seed RBAC permissions (`role` code + `role_name` display)
 - Manager/Staff always have exactly one warehouse (no orphan users)
 - **Role permissions (stretch):** Admin can list the catalog and assign/remove permissions on roles (no permission-create; catalog is seed-owned)
-- **Forgot-password:** same generic message always; emails a time-limited reset link (no `reset_token` in JSON). Requires SMTP + `PASSWORD_RESET_BASE_URL`. Auth rate limits: login 5/min, forgot 3/min, reset 5/min, refresh 30/min per IP
+- **Forgot-password:** same generic message always; emails a time-limited reset link via **Resend HTTPS** (no `reset_token` in JSON). Requires `RESEND_API_KEY`, `EMAIL_FROM`, `FRONTEND_URL`. Auth rate limits: login 5/min, forgot 3/min, reset 5/min, refresh 30/min per IP
 
 ### Module 2 — Product Management
 - Categories: CRUD + activate/deactivate
@@ -140,15 +140,17 @@ Seed source: `app/db/seed_data.py`. **Y** = has permission · **—** = no.
 
 Re-running seed syncs each role to `ROLE_PERMISSION_MAP` in `app/db/seed_data.py` (adds missing links and removes extras). Permanent defaults → edit that map, then seed.
 
-### Forgot-password SMTP
+### Forgot-password (Resend HTTPS)
 
-Requires `SMTP_HOST` + `SMTP_FROM` (and usually user/password) plus `PASSWORD_RESET_BASE_URL`. Flow:
+Requires `RESEND_API_KEY` + `EMAIL_FROM` + `FRONTEND_URL`. No Gmail App Password / SMTP — free Render blocks SMTP ports; Resend uses HTTPS (443).
+
+Flow:
 
 - `POST /auth/forgot-password` always returns the same message (no email enumeration) and **never** returns `reset_token`.
-- If an account exists, the API emails a link `{PASSWORD_RESET_BASE_URL}?token=...` valid for `PASSWORD_RESET_EXPIRE_MINUTES` (default 60).
-- Default target is the **API-hosted** page `GET /reset-password`. Set `PASSWORD_RESET_BASE_URL` to the **live Render** URL (e.g. `https://inventory-warehouse-api.onrender.com/reset-password`) so email links work for testers — localhost links open as “not found” from Gmail/other devices.
-- Missing SMTP/base URL or send failure → `503` with a generic unavailable message.
-- `POST /auth/reset-password` consumes the one-time token (from the link page or Swagger).
+- If an account exists, the API emails `{FRONTEND_URL}/reset-password?token=...` (valid `PASSWORD_RESET_EXPIRE_MINUTES`, default 30).
+- Frontend owns the reset page later. Until then: open the email, copy `token` from the URL, call `POST /auth/reset-password` in Postman/Swagger.
+- Missing email config or send failure → `503`.
+- Successful reset updates the password, revokes sessions, and sends a best-effort “password changed” email.
 
 ## Project structure
 
@@ -180,7 +182,7 @@ Token defaults (also on Render Dashboard):
 
 - `ACCESS_TOKEN_EXPIRE_MINUTES=1440` (24 hours)
 - `REFRESH_TOKEN_EXPIRE_DAYS=180` (6 months)
-- SMTP (forgot-password): `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_USE_TLS`, `PASSWORD_RESET_BASE_URL`, `PASSWORD_RESET_EXPIRE_MINUTES` (see `.env.example`)
+- Email (forgot-password): `RESEND_API_KEY`, `EMAIL_FROM`, `FRONTEND_URL`, `PASSWORD_RESET_EXPIRE_MINUTES` (see `.env.example`)
 
 Shared Render Postgres is often used from local `.env` — migrate/seed updates that DB. Be careful with deletes.
 
@@ -198,7 +200,7 @@ Admin: use an existing Admin account on the database (seed does not create users
 ## Auth notes for clients
 
 - Access token on every protected API (`Authorization: Bearer …`).
-- Refresh via `POST /api/v1/auth/refresh` after access expires.
+- Refresh via `POST /api/v1/auth/refresh` after access expires. Refresh uses **rotation**: the response includes a new `access_token` **and** a new `refresh_token`. The refresh you sent is invalidated — always replace the stored refresh with the new one. Reusing an already-rotated refresh returns `401` and revokes that user’s other active sessions.
 - Own profile: `GET` / `PATCH /api/v1/users/me`.
 - Only Admin creates users (`POST /api/v1/users` with `warehouse_code`). No public register.
 

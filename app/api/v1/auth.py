@@ -46,8 +46,8 @@ def login(
     response_model=AccessTokenResponse,
     summary="Refresh access token",
     description=(
-        "Returns a new access token. The same refresh token stays valid "
-        "for up to 6 months and is not rotated on every refresh."
+        "Rotates the session: returns a new access_token and a new "
+        "refresh_token. Clients must store the new refresh_token."
     ),
 )
 @limiter.limit("30/minute")
@@ -95,7 +95,8 @@ def change_password(
     summary="Forgot password",
     description=(
         "Always returns the same message. When an account exists, emails a "
-        "time-limited reset link. Never returns a reset token in JSON."
+        "time-limited link to {FRONTEND_URL}/reset-password?token=... via Resend. "
+        "Never returns a reset token in JSON."
     ),
 )
 @limiter.limit("3/minute")

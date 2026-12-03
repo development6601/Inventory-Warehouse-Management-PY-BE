@@ -12,17 +12,16 @@ class Settings(BaseSettings):
 
     access_token_expire_minutes: int = 1440  # 1 day
     refresh_token_expire_days: int = 180  # 6 months
-    password_reset_expire_minutes: int = 60
+    password_reset_expire_minutes: int = 30
     jwt_algorithm: str = "HS256"
 
-    # SMTP for forgot-password (required for that flow). Token is emailed as a link only.
-    smtp_host: str | None = None
-    smtp_port: int = 587
-    smtp_user: str | None = None
-    smtp_password: str | None = None
-    smtp_from: str | None = None
-    smtp_use_tls: bool = True
-    # Frontend reset page base; email link is {base}?token=...
+    # Resend HTTPS email (production path — works on free Render).
+    resend_api_key: str | None = None
+    email_from: str | None = None
+    # Trusted frontend origin for reset links: {frontend_url}/reset-password?token=...
+    # Never take this from the request Host header.
+    frontend_url: str | None = None
+    # Legacy alias accepted if FRONTEND_URL is unset (old PASSWORD_RESET_BASE_URL).
     password_reset_base_url: str | None = None
 
     model_config = SettingsConfigDict(
@@ -33,9 +32,21 @@ class Settings(BaseSettings):
     )
 
     @property
-    def smtp_configured(self) -> bool:
-        """True when forgot-password should attempt to send mail."""
-        return bool((self.smtp_host or "").strip() and (self.smtp_from or "").strip())
+    def email_configured(self) -> bool:
+        """True when forgot-password can send via Resend."""
+        return bool(
+            (self.resend_api_key or "").strip() and (self.email_from or "").strip()
+        )
+
+    @property
+    def password_reset_link_base(self) -> str:
+        """Frontend reset page base (no query string)."""
+        front = (self.frontend_url or "").strip().rstrip("/")
+        if front:
+            return f"{front}/reset-password"
+        # Backward compatible: allow full page URL in PASSWORD_RESET_BASE_URL.
+        legacy = (self.password_reset_base_url or "").strip().rstrip("/")
+        return legacy
 
     @field_validator("database_url", mode="before")
     @classmethod
