@@ -25,7 +25,21 @@ FastAPI backend for multi-warehouse inventory: users/roles, warehouses, products
 ### Module 2 — Product Management
 - Categories: CRUD + activate/deactivate
 - Units: fixed in code (`G`, `KG`, `L`, `UNIT`) via `GET /units` (no units table)
-- Products: create/update/status/delete, images (URL-only), by-SKU lookup
+- Products: create/update/status/delete, images via **multipart file upload → Cloudinary → URL in DB**, list/search filters
+- **CSV import/export:** `POST /products/import`, `GET /products/export.csv`
+
+| Rule | Value |
+|------|--------|
+| Image types | jpeg, png, webp only |
+| Max size | 5 MB per image |
+| Images per row | `image_url` required; optional `image_url_2`, `image_url_3` |
+| Max rows | 100 per import |
+| Drive / sheet URL | Must be public (**Anyone with the link**). Server downloads → uploads to Cloudinary → stores **only** the Cloudinary URL (never the Drive/external link) |
+| Category | `category_name` must already exist |
+| Import mode | All-or-nothing (one bad row → nothing saved) |
+| SKU | Unique in file and in DB |
+| Export | Writes Cloudinary URLs currently in DB |
+
 - Global catalog; company-wide unique SKU; Admin + Manager create/update/status; Staff list/view; delete Admin-only
 
 ### Module 3 — Warehouse Management
@@ -183,6 +197,7 @@ Token defaults (also on Render Dashboard):
 - `ACCESS_TOKEN_EXPIRE_MINUTES=1440` (24 hours)
 - `REFRESH_TOKEN_EXPIRE_DAYS=180` (6 months)
 - Email (forgot-password): `RESEND_API_KEY`, `EMAIL_FROM`, `FRONTEND_URL`, `PASSWORD_RESET_EXPIRE_MINUTES` (see `.env.example`)
+- Images (product create/add + CSV import): `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` — files or sheet URLs are re-hosted on Cloudinary; only CDN URLs are stored in DB
 
 Shared Render Postgres is often used from local `.env` — migrate/seed updates that DB. Be careful with deletes.
 

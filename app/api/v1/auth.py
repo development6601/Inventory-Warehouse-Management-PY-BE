@@ -45,10 +45,6 @@ def login(
     "/refresh",
     response_model=AccessTokenResponse,
     summary="Refresh access token",
-    description=(
-        "Rotates the session: returns a new access_token and a new "
-        "refresh_token. Clients must store the new refresh_token."
-    ),
 )
 @limiter.limit("30/minute")
 def refresh(
@@ -76,10 +72,6 @@ def logout(
     "/change-password",
     response_model=AuthTokenResponse,
     summary="Change password",
-    description=(
-        "Updates the password, revokes existing refresh tokens, and returns "
-        "a new access + refresh token pair."
-    ),
 )
 def change_password(
     payload: ChangePasswordRequest,
@@ -93,11 +85,6 @@ def change_password(
     "/forgot-password",
     response_model=ForgotPasswordResponse,
     summary="Forgot password",
-    description=(
-        "Always returns the same message. When an account exists, emails a "
-        "time-limited link to {FRONTEND_URL}/reset-password?token=... via Resend. "
-        "Never returns a reset token in JSON."
-    ),
 )
 @limiter.limit("3/minute")
 def forgot_password(

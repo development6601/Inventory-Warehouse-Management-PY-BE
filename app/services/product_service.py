@@ -14,12 +14,12 @@ from app.schemas.products import (
     ProductDeleteResponse,
     ProductImageMutationResponse,
     ProductImageResponse,
-    ProductImagesAddRequest,
     ProductListItem,
     ProductListResponse,
     ProductResponse,
     ProductUpdateRequest,
 )
+from app.services import cloudinary_service
 
 
 def _unit_label(unit_code: str) -> str:
@@ -77,14 +77,6 @@ def _load_product(db: Session, product_id: UUID) -> Product | None:
     return db.scalar(
         select(Product)
         .where(Product.id == product_id)
-        .options(*_product_load_options())
-    )
-
-
-def _load_product_by_sku(db: Session, sku: str) -> Product | None:
-    return db.scalar(
-        select(Product)
-        .where(func.lower(Product.sku) == sku.lower())
         .options(*_product_load_options())
     )
 
@@ -235,7 +227,28 @@ def create_product(
     db: Session,
     current: CurrentUser,
     payload: ProductCreateRequest,
+    *,
+    image_urls: list[str],
+    primary_image_index: int = 0,
+    commit: bool = True,
 ) -> ProductResponse:
+    """Create product + image rows.
+
+    `image_urls` are already Cloudinary CDN links from the route layer
+    (multipart files or CSV re-host). This function never receives raw files.
+    Pass `commit=False` for batch CSV import (caller commits once).
+    """
+    if not image_urls:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="At least one image file is required.",
+        )
+    if primary_image_index < 0 or primary_image_index >= len(image_urls):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="primary_image_index is out of range for uploaded images.",
+        )
+
     category = _resolve_category(
         db,
         category_id=payload.category_id,
@@ -258,17 +271,20 @@ def create_product(
     db.add(product)
     db.flush()
 
-    for index, url in enumerate(payload.image_urls):
+    for index, url in enumerate(image_urls):
         db.add(
             ProductImage(
                 product_id=product.id,
                 image_url=url,
-                is_primary=(index == payload.primary_image_index),
+                is_primary=(index == primary_image_index),
                 sort_order=index,
             )
         )
 
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
     return _to_product_response(_get_product_or_404(db, product.id))
 
 
@@ -357,21 +373,6 @@ def get_product(
 ) -> ProductResponse:
     _ = current
     product = _get_product_or_404(db, product_id)
-    return _to_product_response(product)
-
-
-def get_product_by_sku(
-    db: Session,
-    current: CurrentUser,
-    sku: str,
-) -> ProductResponse:
-    _ = current
-    product = _load_product_by_sku(db, sku.strip())
-    if product is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Product not found.",
-        )
     return _to_product_response(product)
 
 
@@ -464,14 +465,29 @@ def add_product_images(
     db: Session,
     current: CurrentUser,
     product_id: UUID,
-    payload: ProductImagesAddRequest,
+    *,
+    image_urls: list[str],
+    set_primary_index: int | None = None,
 ) -> ProductImageMutationResponse:
     _ = current
+    if not image_urls:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="At least one image file is required.",
+        )
+    if set_primary_index is not None and (
+        set_primary_index < 0 or set_primary_index >= len(image_urls)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="set_primary_index is out of range for uploaded images.",
+        )
+
     product = _get_product_or_404(db, product_id)
     next_order = max((image.sort_order for image in product.images), default=-1) + 1
 
     created: list[ProductImage] = []
-    for offset, url in enumerate(payload.image_urls):
+    for offset, url in enumerate(image_urls):
         image = ProductImage(
             product_id=product.id,
             image_url=url,
@@ -483,12 +499,12 @@ def add_product_images(
 
     db.flush()
 
-    if payload.set_primary_index is not None:
+    if set_primary_index is not None:
         for image in product.images:
             image.is_primary = False
             db.add(image)
-        created[payload.set_primary_index].is_primary = True
-        db.add(created[payload.set_primary_index])
+        created[set_primary_index].is_primary = True
+        db.add(created[set_primary_index])
     elif not any(image.is_primary for image in product.images):
         created[0].is_primary = True
         db.add(created[0])
@@ -522,6 +538,7 @@ def delete_product_image(
         )
 
     was_primary = image.is_primary
+    image_url = image.image_url
     db.delete(image)
     db.flush()
 
@@ -540,6 +557,12 @@ def delete_product_image(
         db.add(remaining[0])
 
     db.commit()
+
+    # Best-effort cloud cleanup after DB commit.
+    public_id = cloudinary_service.public_id_from_url(image_url)
+    if public_id:
+        cloudinary_service.destroy_by_public_id(public_id)
+
     refreshed = _get_product_or_404(db, product_id)
     return ProductImageMutationResponse(
         message="Image removed successfully.",

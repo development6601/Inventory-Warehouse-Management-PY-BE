@@ -88,7 +88,6 @@ def list_inventories(
     "/transfers",
     response_model=StockTransferListResponse,
     summary="List stock transfers",
-    description="Paginated transfer documents (who, optional why, item count).",
 )
 def list_transfers(
     db: Annotated[Session, Depends(get_db)],
@@ -119,11 +118,6 @@ def list_transfers(
     response_model=StockTransferResponse,
     status_code=201,
     summary="Create stock transfer",
-    description=(
-        "Move stock from source warehouse to destination (one or more products). "
-        f"For **each** item: {_PRODUCT_XOR} "
-        "Manager may only transfer *from* their assigned warehouse."
-    ),
 )
 def create_transfer(
     payload: StockTransferCreateRequest,
@@ -152,12 +146,6 @@ def get_transfer(
     response_model=StockMutationResponse,
     status_code=201,
     summary="Stock-in",
-    description=(
-        "Receive goods into a warehouse (increases current_stock, writes history IN). "
-        f"{_PRODUCT_XOR} "
-        "Example body with SKU only: "
-        '`{"warehouse_code":"W1","sku":"RICE-1KG","quantity":10}`.'
-    ),
 )
 def stock_in(
     payload: StockInRequest,
@@ -171,11 +159,6 @@ def stock_in(
     "/stock-out",
     response_model=StockMutationResponse,
     summary="Stock-out",
-    description=(
-        "Issue/consume stock (decreases current_stock, writes history OUT). "
-        f"{_PRODUCT_XOR} "
-        "Fails with 409 if available stock is insufficient."
-    ),
 )
 def stock_out(
     payload: StockOutRequest,
@@ -189,11 +172,6 @@ def stock_out(
     "/adjust",
     response_model=StockMutationResponse,
     summary="Stock adjustment",
-    description=(
-        "Signed correction to on-hand stock (`quantity_delta` must not be 0; "
-        "`reason` is required). "
-        f"{_PRODUCT_XOR}"
-    ),
 )
 def adjust_stock(
     payload: StockAdjustRequest,
@@ -207,7 +185,6 @@ def adjust_stock(
     "/{inventory_id}",
     response_model=InventoryResponse,
     summary="Get inventory row",
-    description="Single product × warehouse stock row by inventory id.",
 )
 def get_inventory(
     inventory_id: UUID,

@@ -7,6 +7,7 @@ argon2-cffi-bindings==26.2.0
 certifi==2026.11.20
 cffi==2.1.1
 click==8.5.1
+cloudinary==1.44.0
 colorama==0.4.6
 email-validator==2.4.0
 fastapi==0.165.0
@@ -33,6 +34,7 @@ PyJWT==2.15.1
 pytest==9.2.0
 python-dotenv==1.2.4
 PyYAML==6.0.4
+python-multipart==0.0.20
 limits==5.8.0
 slowapi==0.1.10
 SQLAlchemy==2.1.9

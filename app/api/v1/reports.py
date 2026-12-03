@@ -38,10 +38,6 @@ def report_summary(
     "/valuation",
     response_model=ValuationReportResponse,
     summary="Current stock valuation",
-    description=(
-        "Sums current_stock × price for active stock rows with a price. "
-        "Products without price are listed as excluded."
-    ),
 )
 def report_valuation(
     db: Annotated[Session, Depends(get_db)],
@@ -94,11 +90,6 @@ def report_warehouse_stock(
     "/movements",
     response_model=MovementReportResponse,
     summary="Inventory movement report",
-    description=(
-        "Dated movement history with summary totals. "
-        "date_from and date_to are required. "
-        "Optional transaction_type: IN, OUT, ADJUSTMENT, TRANSFER."
-    ),
 )
 def report_movements(
     db: Annotated[Session, Depends(get_db)],

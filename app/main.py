@@ -1,6 +1,7 @@
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
@@ -18,14 +19,19 @@ app = FastAPI(
     debug=settings.debug,
     description="Inventory & Warehouse Management API.",
     openapi_tags=[
-        {
-            "name": "Auth",
-            "description": "Login, tokens, and password flows.",
-        },
-        {
-            "name": "Users",
-            "description": "Own profile (/users/me) and Admin user management.",
-        },
+        {"name": "Auth", "description": "Login, tokens, and password flows."},
+        {"name": "Users", "description": "Profile and admin user management."},
+        {"name": "Products", "description": "Catalog products."},
+        {"name": "Categories", "description": "Product categories."},
+        {"name": "Units", "description": "Measurement units."},
+        {"name": "Warehouses", "description": "Warehouse master data."},
+        {"name": "Inventory", "description": "On-hand stock and transfers."},
+        {"name": "Inventory Transactions", "description": "Stock movement history."},
+        {"name": "Stock Alerts", "description": "Low-stock alerts."},
+        {"name": "Reports", "description": "Dashboard and stock reports."},
+        {"name": "Role Permissions", "description": "Roles and permissions."},
+        {"name": "Health", "description": "Health checks."},
+        {"name": "General", "description": "API info."},
     ],
 )
 app.state.limiter = limiter
@@ -41,6 +47,55 @@ app.add_middleware(
 )
 
 app.include_router(api_router)
+
+
+def _swagger_file_pickers(schema: dict) -> None:
+    """Make multipart UploadFile fields show as Choose File in Swagger UI.
+
+    FastAPI/Pydantic emit contentMediaType=application/octet-stream; Swagger UI
+    needs type=string + format=binary for a file picker.
+    """
+
+    def fix_schema_node(node: object) -> None:
+        if not isinstance(node, dict):
+            return
+        if node.get("contentMediaType") == "application/octet-stream":
+            node.pop("contentMediaType", None)
+            node["type"] = "string"
+            node["format"] = "binary"
+        items = node.get("items")
+        if isinstance(items, dict):
+            fix_schema_node(items)
+        for key in ("anyOf", "oneOf", "allOf"):
+            branch = node.get(key)
+            if isinstance(branch, list):
+                for child in branch:
+                    fix_schema_node(child)
+        props = node.get("properties")
+        if isinstance(props, dict):
+            for child in props.values():
+                fix_schema_node(child)
+
+    for component in (schema.get("components") or {}).get("schemas", {}).values():
+        fix_schema_node(component)
+
+
+def custom_openapi():
+    if app.openapi_schema:
+        return app.openapi_schema
+    schema = get_openapi(
+        title=app.title,
+        version=app.version,
+        description=app.description,
+        routes=app.routes,
+        tags=app.openapi_tags,
+    )
+    _swagger_file_pickers(schema)
+    app.openapi_schema = schema
+    return app.openapi_schema
+
+
+app.openapi = custom_openapi
 
 
 @app.exception_handler(RequestValidationError)

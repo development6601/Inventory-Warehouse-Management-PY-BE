@@ -24,6 +24,11 @@ class Settings(BaseSettings):
     # Legacy alias accepted if FRONTEND_URL is unset (old PASSWORD_RESET_BASE_URL).
     password_reset_base_url: str | None = None
 
+    # Cloudinary (product image file uploads → CDN URL stored in DB).
+    cloudinary_cloud_name: str | None = None
+    cloudinary_api_key: str | None = None
+    cloudinary_api_secret: str | None = None
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
@@ -36,6 +41,15 @@ class Settings(BaseSettings):
         """True when forgot-password can send via Resend."""
         return bool(
             (self.resend_api_key or "").strip() and (self.email_from or "").strip()
+        )
+
+    @property
+    def cloudinary_configured(self) -> bool:
+        """True when product image uploads can go to Cloudinary."""
+        return bool(
+            (self.cloudinary_cloud_name or "").strip()
+            and (self.cloudinary_api_key or "").strip()
+            and (self.cloudinary_api_secret or "").strip()
         )
 
     @property

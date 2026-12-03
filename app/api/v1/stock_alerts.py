@@ -19,19 +19,11 @@ router = APIRouter(prefix="/stock-alerts", tags=["Stock Alerts"])
     "",
     response_model=StockAlertListResponse,
     summary="List low-stock alerts",
-    description=(
-        "In-app low-stock alerts. Default status filter is ACTIVE. "
-        "Inactive products/warehouses are hidden. "
-        "Admin: all warehouses. Manager: own warehouse only."
-    ),
 )
 def list_stock_alerts(
     db: Annotated[Session, Depends(get_db)],
     current: Annotated[CurrentUser, Depends(require_permission("alert.list"))],
-    status: Annotated[
-        str | None,
-        Query(description="ACTIVE or RESOLVED. Default ACTIVE."),
-    ] = AlertStatus.ACTIVE,
+    status: Annotated[str | None, Query()] = AlertStatus.ACTIVE,
     warehouse_code: Annotated[str | None, Query(max_length=30)] = None,
     product_id: Annotated[UUID | None, Query()] = None,
     sku: Annotated[str | None, Query(max_length=100)] = None,

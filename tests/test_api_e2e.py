@@ -19,7 +19,9 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from io import BytesIO
 from typing import Any
+from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import pytest
@@ -64,6 +66,136 @@ TRACKED_TABLES = [
 
 TEST_PASSWORD = "TestUser@1234"
 ALT_PASSWORD = "NewTestUser@5678"
+
+# 1x1 PNG used for multipart image uploads in tests (Cloudinary is mocked).
+_MIN_PNG = (
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+    b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\x0f"
+    b"\x00\x00\x01\x01\x00\x05\x18\xd8N\x00\x00\x00\x00IEND\xaeB`\x82"
+)
+
+
+def _post_product(
+    client: TestClient,
+    headers: dict[str, str],
+    *,
+    sku: str,
+    name: str,
+    unit_code: str,
+    minimum_stock_threshold: str,
+    category_id: str | None = None,
+    category_name: str | None = None,
+    description: str | None = None,
+    price: str | None = None,
+    primary_image_index: int = 0,
+    image_count: int = 1,
+    mock_urls: list[str] | None = None,
+):
+    """Create product via multipart + mocked Cloudinary upload."""
+    from app.services.cloudinary_service import UploadedImage
+
+    data: dict[str, str] = {
+        "sku": sku,
+        "name": name,
+        "unit_code": unit_code,
+        "minimum_stock_threshold": minimum_stock_threshold,
+        "primary_image_index": str(primary_image_index),
+    }
+    if category_id is not None:
+        data["category_id"] = category_id
+    if category_name is not None:
+        data["category_name"] = category_name
+    if description is not None:
+        data["description"] = description
+    if price is not None:
+        data["price"] = price
+
+    urls = mock_urls or [
+        f"https://res.cloudinary.com/demo/image/upload/v1/test_{i}.png"
+        for i in range(max(image_count, 1))
+    ]
+
+    def _fake_upload(files: list) -> list[UploadedImage]:
+        out: list[UploadedImage] = []
+        for i, _f in enumerate(files):
+            url = urls[i] if i < len(urls) else f"https://res.cloudinary.com/demo/image/upload/v1/extra_{i}.png"
+            out.append(
+                UploadedImage(
+                    url=url,
+                    public_id=f"inventory_works/products/test_{i}",
+                )
+            )
+        return out
+
+    files = [
+        ("images", (f"img{i}.png", BytesIO(_MIN_PNG), "image/png"))
+        for i in range(image_count)
+    ]
+    with (
+        patch(
+            "app.api.v1.products.cloudinary_service.upload_image_files",
+            side_effect=_fake_upload,
+        ),
+        patch(
+            "app.services.product_service.cloudinary_service.destroy_by_public_id"
+        ),
+    ):
+        return client.post(
+            "/api/v1/products",
+            headers=headers,
+            data=data,
+            files=files if image_count > 0 else None,
+        )
+
+
+def _add_product_images(
+    client: TestClient,
+    headers: dict[str, str],
+    product_id: str,
+    *,
+    image_count: int = 1,
+    set_primary_index: int | None = None,
+    mock_urls: list[str] | None = None,
+):
+    from app.services.cloudinary_service import UploadedImage
+
+    urls = mock_urls or [
+        f"https://res.cloudinary.com/demo/image/upload/v1/add_{i}.png"
+        for i in range(image_count)
+    ]
+
+    def _fake_upload(files: list) -> list[UploadedImage]:
+        return [
+            UploadedImage(
+                url=urls[i] if i < len(urls) else f"https://cdn.example/{i}.png",
+                public_id=f"inventory_works/products/add_{i}",
+            )
+            for i, _f in enumerate(files)
+        ]
+
+    data: dict[str, str] = {}
+    if set_primary_index is not None:
+        data["set_primary_index"] = str(set_primary_index)
+
+    files = [
+        ("images", (f"add{i}.png", BytesIO(_MIN_PNG), "image/png"))
+        for i in range(image_count)
+    ]
+    with (
+        patch(
+            "app.api.v1.products.cloudinary_service.upload_image_files",
+            side_effect=_fake_upload,
+        ),
+        patch(
+            "app.services.product_service.cloudinary_service.destroy_by_public_id"
+        ),
+    ):
+        return client.post(
+            f"/api/v1/products/{product_id}/images",
+            headers=headers,
+            data=data or None,
+            files=files,
+        )
 
 
 def _table_counts() -> dict[str, int]:
@@ -1174,107 +1306,94 @@ def test_module2_units_categories_products_and_images(
         == 403
     )
 
-    # 3. Product validations (XOR category, mandatory image, URL check, unit check)
-    base_url = "https://placehold.co/600x400.png"
-    # No image -> 422
+    # 3. Product validations (XOR category, mandatory image files, unit check)
+    # No image files -> 422
     assert (
         client.post(
             "/api/v1/products",
             headers=admin_hdr,
-            json={
+            data={
                 "sku": f"NOIMG-{run_tag}",
                 "name": "No Img",
                 "category_id": cat["id"],
                 "unit_code": "KG",
                 "minimum_stock_threshold": "5",
-                "image_urls": [],
             },
         ).status_code
         == 422
     )
-    # HTML page URL -> 422
-    assert (
-        client.post(
-            "/api/v1/products",
-            headers=admin_hdr,
-            json={
-                "sku": f"HTMLIMG-{run_tag}",
-                "name": "Bad Img",
-                "category_id": cat["id"],
-                "unit_code": "KG",
-                "minimum_stock_threshold": "5",
-                "image_urls": ["https://example.com/page.html"],
-            },
-        ).status_code
-        == 422
-    )
+    # Bad file content-type -> 422 (validated before Cloudinary)
+    from fastapi import HTTPException as FastAPIHTTPException
+
+    from app.services import cloudinary_service as _cloud_svc
+
+    class _BadUpload:
+        content_type = "text/plain"
+        filename = "x.txt"
+
+    with pytest.raises(FastAPIHTTPException) as bad_img:
+        _cloud_svc.validate_image_files([_BadUpload()])  # type: ignore[arg-type]
+    assert bad_img.value.status_code == 422
     # Both category_id and category_name -> 422
     assert (
-        client.post(
-            "/api/v1/products",
-            headers=admin_hdr,
-            json={
-                "sku": f"XOR-{run_tag}",
-                "name": "Xor",
-                "category_id": cat["id"],
-                "category_name": cat_name,
-                "unit_code": "KG",
-                "minimum_stock_threshold": "5",
-                "image_urls": [base_url],
-            },
+        _post_product(
+            client,
+            admin_hdr,
+            sku=f"XOR-{run_tag}",
+            name="Xor",
+            category_id=cat["id"],
+            category_name=cat_name,
+            unit_code="KG",
+            minimum_stock_threshold="5",
         ).status_code
         == 422
     )
     # Inactive category -> 400
     assert (
-        client.post(
-            "/api/v1/products",
-            headers=admin_hdr,
-            json={
-                "sku": f"INACTCAT-{run_tag}",
-                "name": "Inact Cat",
-                "category_id": cat_inact["id"],
-                "unit_code": "KG",
-                "minimum_stock_threshold": "5",
-                "image_urls": [base_url],
-            },
+        _post_product(
+            client,
+            admin_hdr,
+            sku=f"INACTCAT-{run_tag}",
+            name="Inact Cat",
+            category_id=cat_inact["id"],
+            unit_code="KG",
+            minimum_stock_threshold="5",
         ).status_code
         == 400
     )
 
     # Staff cannot create products; Manager may create
     assert (
-        client.post(
-            "/api/v1/products",
-            headers=staff_hdr,
-            json={
-                "sku": f"UNAUTH-{run_tag}",
-                "name": "Unauth",
-                "category_id": cat["id"],
-                "unit_code": "KG",
-                "minimum_stock_threshold": "5",
-                "image_urls": [base_url],
-            },
+        _post_product(
+            client,
+            staff_hdr,
+            sku=f"UNAUTH-{run_tag}",
+            name="Unauth",
+            category_id=cat["id"],
+            unit_code="KG",
+            minimum_stock_threshold="5",
         ).status_code
         == 403
     )
 
     # Create valid product (with 2 images, second one primary)
     sku1 = f"SKU1-{run_tag}"
-    r_p1 = client.post(
-        "/api/v1/products",
-        headers=admin_hdr,
-        json={
-            "sku": sku1,
-            "name": f"Test Flour {run_tag}",
-            "description": "Strict test product",
-            "category_id": cat["id"],
-            "unit_code": "KG",
-            "minimum_stock_threshold": "10.000",
-            "price": "50.00",
-            "image_urls": [base_url, f"{base_url}?v=2"],
-            "primary_image_index": 1,
-        },
+    r_p1 = _post_product(
+        client,
+        admin_hdr,
+        sku=sku1,
+        name=f"Test Flour {run_tag}",
+        description="Strict test product",
+        category_id=cat["id"],
+        unit_code="KG",
+        minimum_stock_threshold="10.000",
+        price="50.00",
+        image_count=2,
+        primary_image_index=1,
+        mock_urls=[
+            "https://res.cloudinary.com/demo/image/upload/v1/a.png",
+            "https://res.cloudinary.com/demo/image/upload/v1/b.png",
+        ],
     )
     assert r_p1.status_code == 201, r_p1.text
     p1 = r_p1.json()
@@ -1284,30 +1403,32 @@ def test_module2_units_categories_products_and_images(
 
     # Duplicate SKU (case-insensitive) -> 409
     assert (
-        client.post(
-            "/api/v1/products",
-            headers=admin_hdr,
-            json={
-                "sku": sku1.lower(),
-                "name": "Dup SKU",
-                "category_id": cat["id"],
-                "unit_code": "KG",
-                "minimum_stock_threshold": "1",
-                "image_urls": [base_url],
-            },
+        _post_product(
+            client,
+            admin_hdr,
+            sku=sku1.lower(),
+            name="Dup SKU",
+            category_id=cat["id"],
+            unit_code="KG",
+            minimum_stock_threshold="1",
         ).status_code
         == 409
     )
 
-    # Lookup by SKU + list/view for Staff
-    assert client.get(f"/api/v1/products/by-sku/{sku1.lower()}", headers=staff_hdr).status_code == 200
+    # List search + get-by-id for Staff
+    r_search = client.get(f"/api/v1/products?q={sku1}", headers=staff_hdr)
+    assert r_search.status_code == 200
+    assert any(item["id"] == p1["id"] for item in r_search.json()["items"])
     assert client.get(f"/api/v1/products/{p1['id']}", headers=staff_hdr).status_code == 200
 
     # Image management: add, switch primary, delete 1, fail deleting last remaining image (409)
-    r_add_img = client.post(
-        f"/api/v1/products/{p1['id']}/images",
-        headers=admin_hdr,
-        json={"image_urls": [f"{base_url}?v=3"], "set_primary_index": 0},
+    r_add_img = _add_product_images(
+        client,
+        admin_hdr,
+        p1["id"],
+        image_count=1,
+        set_primary_index=0,
+        mock_urls=["https://res.cloudinary.com/demo/image/upload/v1/c.png"],
     )
     assert r_add_img.status_code == 200
     imgs = r_add_img.json()["product"]["images"]
@@ -1315,19 +1436,22 @@ def test_module2_units_categories_products_and_images(
     assert imgs[2]["is_primary"] is True
 
     # Delete first two images -> allowed
-    for img in imgs[:2]:
-        r_del_img = client.delete(
-            f"/api/v1/products/{p1['id']}/images/{img['id']}",
+    with patch(
+        "app.services.product_service.cloudinary_service.destroy_by_public_id"
+    ):
+        for img in imgs[:2]:
+            r_del_img = client.delete(
+                f"/api/v1/products/{p1['id']}/images/{img['id']}",
+                headers=admin_hdr,
+            )
+            assert r_del_img.status_code == 200
+        # Attempt to delete the last remaining image -> 409
+        last_img_id = imgs[2]["id"]
+        r_del_last = client.delete(
+            f"/api/v1/products/{p1['id']}/images/{last_img_id}",
             headers=admin_hdr,
         )
-        assert r_del_img.status_code == 200
-    # Attempt to delete the last remaining image -> 409
-    last_img_id = imgs[2]["id"]
-    r_del_last = client.delete(
-        f"/api/v1/products/{p1['id']}/images/{last_img_id}",
-        headers=admin_hdr,
-    )
-    assert r_del_last.status_code == 409
+        assert r_del_last.status_code == 409
 
     # Hard-delete succeeds when product has NO stock & NO transaction history
     r_del_prod = client.delete(f"/api/v1/products/{p1['id']}", headers=admin_hdr)
@@ -1364,39 +1488,32 @@ def test_modules4_and_5_full_stock_and_history_workflow(
     cat_id = r_cat.json()["id"]
     tracker.category_ids.add(UUID(cat_id))
 
-    base_url = "https://placehold.co/600x400.png"
     sku_kg = f"INV-KG-{run_tag}"
     sku_l = f"INV-L-{run_tag}"
 
-    r_pkg = client.post(
-        "/api/v1/products",
-        headers=admin_hdr,
-        json={
-            "sku": sku_kg,
-            "name": f"Sugar {run_tag}",
-            "category_id": cat_id,
-            "unit_code": "KG",
-            "minimum_stock_threshold": "10.000",
-            "price": "45.00",
-            "image_urls": [base_url],
-        },
+    r_pkg = _post_product(
+        client,
+        admin_hdr,
+        sku=sku_kg,
+        name=f"Sugar {run_tag}",
+        category_id=cat_id,
+        unit_code="KG",
+        minimum_stock_threshold="10.000",
+        price="45.00",
     )
     assert r_pkg.status_code == 201
     p_kg = r_pkg.json()
     tracker.product_ids.add(UUID(p_kg["id"]))
 
-    r_pl = client.post(
-        "/api/v1/products",
-        headers=admin_hdr,
-        json={
-            "sku": sku_l,
-            "name": f"Oil {run_tag}",
-            "category_id": cat_id,
-            "unit_code": "L",
-            "minimum_stock_threshold": "5.000",
-            "price": "150.00",
-            "image_urls": [base_url],
-        },
+    r_pl = _post_product(
+        client,
+        admin_hdr,
+        sku=sku_l,
+        name=f"Oil {run_tag}",
+        category_id=cat_id,
+        unit_code="L",
+        minimum_stock_threshold="5.000",
+        price="150.00",
     )
     assert r_pl.status_code == 201
     p_l = r_pl.json()
@@ -1755,17 +1872,14 @@ def test_pdf_low_stock_reaches_or_falls_below_check(
     tracker.category_ids.add(UUID(cat_id))
 
     sku = f"LOWEDGE-{run_tag}"
-    r_p = client.post(
-        "/api/v1/products",
-        headers=admin_hdr,
-        json={
-            "sku": sku,
-            "name": f"Low Edge {run_tag}",
-            "category_id": cat_id,
-            "unit_code": "UNIT",
-            "minimum_stock_threshold": "10.000",
-            "image_urls": ["https://placehold.co/600x400.png"],
-        },
+    r_p = _post_product(
+        client,
+        admin_hdr,
+        sku=sku,
+        name=f"Low Edge {run_tag}",
+        category_id=cat_id,
+        unit_code="UNIT",
+        minimum_stock_threshold="10.000",
     )
     assert r_p.status_code == 201
     tracker.product_ids.add(UUID(r_p.json()["id"]))
@@ -1782,3 +1896,164 @@ def test_pdf_low_stock_reaches_or_falls_below_check(
         "PDF requirement mismatch: current_stock == minimum_stock_threshold (10 == 10) "
         "returned is_low_stock=False (code uses '<' instead of '<=')."
     )
+
+
+def test_drive_url_normalize():
+    from app.services.cloudinary_service import normalize_image_source_url
+
+    view = "https://drive.google.com/file/d/abc123XYZ/view?usp=sharing"
+    assert normalize_image_source_url(view) == (
+        "https://drive.google.com/uc?export=download&id=abc123XYZ"
+    )
+    open_link = "https://drive.google.com/open?id=abc123XYZ"
+    assert normalize_image_source_url(open_link) == (
+        "https://drive.google.com/uc?export=download&id=abc123XYZ"
+    )
+    direct = "https://cdn.example.com/a.png"
+    assert normalize_image_source_url(direct) == direct
+
+
+def test_product_csv_import_export(
+    client: TestClient,
+    bootstrap_admin: dict[str, Any],
+    tracker: TestTracker,
+    run_tag: str,
+):
+    """CSV import re-hosts remote URLs onto Cloudinary; export writes CDN URLs."""
+    from app.services.cloudinary_service import UploadedImage
+
+    admin_hdr = _auth_header(bootstrap_admin["access_token"])
+    sku1 = f"CSV1-{run_tag}"
+    sku2 = f"CSV2-{run_tag}"
+    cat_name = f"CsvCat_{run_tag}"
+
+    r_cat = client.post(
+        "/api/v1/categories",
+        headers=admin_hdr,
+        json={"name": cat_name},
+    )
+    assert r_cat.status_code == 201
+    tracker.category_ids.add(UUID(r_cat.json()["id"]))
+
+    csv_body = (
+        "sku,name,description,category_name,unit_code,minimum_stock_threshold,"
+        "price,image_url,image_url_2,image_url_3\n"
+        f"{sku1},Csv Product One,,{cat_name},KG,5,10.50,"
+        "https://drive.google.com/file/d/fileOne/view,,\n"
+        f"{sku2},Csv Product Two,desc,{cat_name},UNIT,1,,"
+        "https://cdn.example.com/a.png,https://cdn.example.com/b.png,\n"
+    )
+
+    upload_calls: list[str] = []
+
+    def _fake_from_url(url: str, *, index: int = 0) -> UploadedImage:
+        upload_calls.append(url)
+        token = f"{len(upload_calls)}"
+        return UploadedImage(
+            url=f"https://res.cloudinary.com/demo/image/upload/v1/csv_{token}.png",
+            public_id=f"inventory_works/products/csv_{token}",
+        )
+
+    with (
+        patch(
+            "app.services.product_csv_service.cloudinary_service.upload_image_from_url",
+            side_effect=_fake_from_url,
+        ),
+        patch(
+            "app.services.product_csv_service.cloudinary_service.destroy_by_public_id",
+        ),
+    ):
+        r_imp = client.post(
+            "/api/v1/products/import",
+            headers=admin_hdr,
+            files={"file": ("products.csv", csv_body.encode("utf-8"), "text/csv")},
+        )
+        assert r_imp.status_code == 201, r_imp.text
+        body = r_imp.json()
+        assert body["created"] == 2
+        assert len(upload_calls) == 3
+        assert "drive.google.com/file/d/fileOne" in upload_calls[0]
+
+        product_id_by_sku = {}
+        for item in body["items"]:
+            tracker.product_ids.add(UUID(item["id"]))
+            product_id_by_sku[item["sku"]] = item["id"]
+            assert item["primary_image_url"].startswith(
+                "https://res.cloudinary.com/"
+            )
+            assert "drive.google.com" not in item["primary_image_url"]
+
+        r_get = client.get(
+            f"/api/v1/products/{product_id_by_sku[sku1]}",
+            headers=admin_hdr,
+        )
+        assert r_get.status_code == 200
+        imgs = r_get.json()["images"]
+        assert len(imgs) == 1
+        assert imgs[0]["image_url"].startswith("https://res.cloudinary.com/")
+
+        r_exp = client.get(
+            f"/api/v1/products/export.csv?q={run_tag}",
+            headers=admin_hdr,
+        )
+        assert r_exp.status_code == 200
+        assert "text/csv" in r_exp.headers.get("content-type", "")
+        assert sku1 in r_exp.text
+        assert "res.cloudinary.com" in r_exp.text
+        assert "drive.google.com" not in r_exp.text
+
+
+def test_product_csv_import_rejects_bad_row_all_or_nothing(
+    client: TestClient,
+    bootstrap_admin: dict[str, Any],
+    tracker: TestTracker,
+    run_tag: str,
+):
+    admin_hdr = _auth_header(bootstrap_admin["access_token"])
+    good_sku = f"CSVGOOD-{run_tag}"
+    bad_sku = f"CSVBAD-{run_tag}"
+    cat_name = f"CsvBadCat_{run_tag}"
+
+    r_cat = client.post(
+        "/api/v1/categories",
+        headers=admin_hdr,
+        json={"name": cat_name},
+    )
+    assert r_cat.status_code == 201
+    tracker.category_ids.add(UUID(r_cat.json()["id"]))
+
+    csv_body = (
+        "sku,name,description,category_name,unit_code,minimum_stock_threshold,"
+        "price,image_url,image_url_2,image_url_3\n"
+        f"{good_sku},Good,,{cat_name},KG,5,,https://cdn.example.com/a.png,,\n"
+        f"{bad_sku},Bad,,{cat_name},NOPE,5,,https://cdn.example.com/b.png,,\n"
+    )
+
+    r_imp = client.post(
+        "/api/v1/products/import",
+        headers=admin_hdr,
+        files={"file": ("bad.csv", csv_body.encode("utf-8"), "text/csv")},
+    )
+    assert r_imp.status_code == 422
+    data = r_imp.json()
+    assert data["errors"]
+    assert any("unit_code" in e["detail"] for e in data["errors"])
+
+    r_missing = client.get(f"/api/v1/products?q={good_sku}", headers=admin_hdr)
+    assert r_missing.status_code == 200
+    assert r_missing.json()["total"] == 0
+
+    # Duplicate SKU in file → abort.
+    dup_csv = (
+        "sku,name,description,category_name,unit_code,minimum_stock_threshold,"
+        "price,image_url,image_url_2,image_url_3\n"
+        f"DUP-{run_tag},One,,{cat_name},KG,1,,https://cdn.example.com/a.png,,\n"
+        f"DUP-{run_tag},Two,,{cat_name},KG,1,,https://cdn.example.com/b.png,,\n"
+    )
+    r_dup = client.post(
+        "/api/v1/products/import",
+        headers=admin_hdr,
+        files={"file": ("dup.csv", dup_csv.encode("utf-8"), "text/csv")},
+    )
+    assert r_dup.status_code == 422
+    assert any("Duplicate SKU" in e["detail"] for e in r_dup.json()["errors"])

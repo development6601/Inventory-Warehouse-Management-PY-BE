@@ -13,7 +13,6 @@ from pydantic import (
 )
 
 from app.models.constants import UnitCode
-from app.schemas.common import validate_image_url_value
 
 
 class ProductUnitCode(str, Enum):
@@ -21,10 +20,6 @@ class ProductUnitCode(str, Enum):
     KG = UnitCode.KG
     L = UnitCode.L
     UNIT = UnitCode.UNIT
-
-
-def _validate_image_url(value: str) -> str:
-    return validate_image_url_value(value)
 
 
 class ProductImageResponse(BaseModel):
@@ -36,9 +31,11 @@ class ProductImageResponse(BaseModel):
 
 
 class ProductCreateRequest(BaseModel):
-    """Create a global catalog product.
+    """Text/metadata fields for product create.
 
-    Category: provide **exactly one** of `category_id` or `category_name`.
+    Images are *not* here anymore — they arrive as multipart files on the route,
+    get uploaded to Cloudinary, then URLs are passed into the service layer.
+    Category: provide exactly one of `category_id` or `category_name`.
     """
 
     sku: str = Field(min_length=1, max_length=100)
@@ -63,8 +60,6 @@ class ProductCreateRequest(BaseModel):
     unit_code: ProductUnitCode
     minimum_stock_threshold: Decimal = Field(ge=0, max_digits=14, decimal_places=3)
     price: Decimal | None = Field(default=None, ge=0, max_digits=14, decimal_places=2)
-    image_urls: list[str] = Field(min_length=1)
-    primary_image_index: int = Field(default=0, ge=0)
 
     @field_validator("sku", "name")
     @classmethod
@@ -92,40 +87,23 @@ class ProductCreateRequest(BaseModel):
         cleaned = value.strip()
         return cleaned or None
 
-    @field_validator("image_urls")
-    @classmethod
-    def validate_image_urls(cls, value: list[str]) -> list[str]:
-        if not value:
-            raise ValueError("At least one image URL is required.")
-        return [_validate_image_url(url) for url in value]
-
     @model_validator(mode="after")
-    def validate_category_and_primary(self) -> ProductCreateRequest:
+    def validate_category(self) -> ProductCreateRequest:
         if self.category_id is None and self.category_name is None:
             raise ValueError("Either category_id or category_name is required.")
         if self.category_id is not None and self.category_name is not None:
             raise ValueError("Provide only one of category_id or category_name.")
-        if self.primary_image_index >= len(self.image_urls):
-            raise ValueError("primary_image_index is out of range for image_urls.")
         return self
 
 
 class ProductUpdateRequest(BaseModel):
-    """Partial product update. If changing category, send only one of category_id or category_name."""
+    """Partial product update."""
 
     sku: str | None = Field(default=None, min_length=1, max_length=100)
     name: str | None = Field(default=None, min_length=1, max_length=255)
     description: str | None = None
-    category_id: UUID | None = Field(
-        default=None,
-        description="Optional. If set, do not also send category_name.",
-    )
-    category_name: str | None = Field(
-        default=None,
-        min_length=1,
-        max_length=150,
-        description="Optional. If set, do not also send category_id.",
-    )
+    category_id: UUID | None = None
+    category_name: str | None = Field(default=None, min_length=1, max_length=150)
     unit_code: ProductUnitCode | None = None
     minimum_stock_threshold: Decimal | None = Field(
         default=None,
@@ -176,25 +154,6 @@ class ProductStatusRequest(BaseModel):
     is_active: bool
 
 
-class ProductImagesAddRequest(BaseModel):
-    image_urls: list[str] = Field(min_length=1)
-    set_primary_index: int | None = Field(default=None, ge=0)
-
-    @field_validator("image_urls")
-    @classmethod
-    def validate_image_urls(cls, value: list[str]) -> list[str]:
-        return [_validate_image_url(url) for url in value]
-
-    @model_validator(mode="after")
-    def validate_primary_index(self) -> ProductImagesAddRequest:
-        if (
-            self.set_primary_index is not None
-            and self.set_primary_index >= len(self.image_urls)
-        ):
-            raise ValueError("set_primary_index is out of range for image_urls.")
-        return self
-
-
 class ProductResponse(BaseModel):
     id: UUID
     sku: str
@@ -243,3 +202,14 @@ class ProductImageMutationResponse(BaseModel):
 class ProductDeleteResponse(BaseModel):
     message: str
     id: UUID
+
+
+class ProductCsvImportErrorItem(BaseModel):
+    row: int
+    sku: str | None = None
+    detail: str
+
+
+class ProductCsvImportResponse(BaseModel):
+    created: int
+    items: list[ProductListItem]
