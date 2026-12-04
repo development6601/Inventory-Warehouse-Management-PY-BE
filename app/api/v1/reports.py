@@ -98,8 +98,8 @@ def report_movements(
     date_to: Annotated[date, Query()],
     warehouse_code: Annotated[str | None, Query(max_length=30)] = None,
     product_id: Annotated[UUID | None, Query()] = None,
-    sku: Annotated[str | None, Query(max_length=100)] = None,
     transaction_type: Annotated[str | None, Query(max_length=30)] = None,
+    q: Annotated[str | None, Query(max_length=255)] = None,
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
 ):
@@ -110,8 +110,8 @@ def report_movements(
         date_to=date_to,
         warehouse_code=warehouse_code,
         product_id=product_id,
-        sku=sku,
         transaction_type=transaction_type,
+        q=q,
         page=page,
         page_size=page_size,
     )

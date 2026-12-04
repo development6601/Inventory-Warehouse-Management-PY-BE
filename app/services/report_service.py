@@ -11,7 +11,7 @@ from decimal import Decimal
 from uuid import UUID
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, joinedload
 
 from app.models import (
@@ -278,8 +278,8 @@ def movements_report(
     date_to: date,
     warehouse_code: str | None = None,
     product_id: UUID | None = None,
-    sku: str | None = None,
     transaction_type: str | None = None,
+    q: str | None = None,
     page: int = 1,
     page_size: int = 20,
 ) -> MovementReportResponse:
@@ -301,8 +301,6 @@ def movements_report(
         filters.append(InventoryTransaction.warehouse_id == warehouse.id)
     if product_id is not None:
         filters.append(InventoryTransaction.product_id == product_id)
-    if sku:
-        filters.append(func.lower(Product.sku) == sku.strip().lower())
     if transaction_type:
         cleaned = transaction_type.strip().upper()
         if cleaned not in InventoryTransactionType.ALL:
@@ -311,6 +309,16 @@ def movements_report(
                 detail="transaction_type must be IN, OUT, ADJUSTMENT, or TRANSFER.",
             )
         filters.append(InventoryTransaction.transaction_type == cleaned)
+    if q:
+        pattern = f"%{q.strip()}%"
+        filters.append(
+            or_(
+                Product.sku.ilike(pattern),
+                Product.name.ilike(pattern),
+                InventoryTransaction.reference_number.ilike(pattern),
+                InventoryTransaction.reason.ilike(pattern),
+            )
+        )
 
     base = (
         select(InventoryTransaction)

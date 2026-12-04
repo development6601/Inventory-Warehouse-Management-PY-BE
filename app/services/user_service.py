@@ -4,7 +4,7 @@ from datetime import date, datetime, timezone
 from uuid import UUID
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.deps import CurrentUser
@@ -139,9 +139,56 @@ def admin_create_user(db: Session, payload: AdminCreateUserRequest):
     return serialize_user(created)
 
 
-def list_users(db: Session) -> UserListResponse:
-    users = db.scalars(
+def list_users(
+    db: Session,
+    *,
+    q: str | None = None,
+    is_active: bool | None = None,
+    role_code: str | None = None,
+    warehouse_code: str | None = None,
+    page: int = 1,
+    page_size: int = 20,
+) -> UserListResponse:
+    filters = []
+    if is_active is not None:
+        filters.append(User.is_active.is_(is_active))
+    if role_code is not None and role_code.strip():
+        filters.append(Role.code == role_code.strip().upper())
+    if warehouse_code is not None and warehouse_code.strip():
+        filters.append(
+            func.lower(Warehouse.warehouse_code)
+            == warehouse_code.strip().lower()
+        )
+    if q:
+        pattern = f"%{q.strip()}%"
+        filters.append(
+            or_(
+                User.name.ilike(pattern),
+                User.email.ilike(pattern),
+                User.phone.ilike(pattern),
+            )
+        )
+
+    count_stmt = (
+        select(func.count())
+        .select_from(User)
+        .join(Role, Role.id == User.role_id)
+        .outerjoin(UserWarehouse, UserWarehouse.user_id == User.id)
+        .outerjoin(Warehouse, Warehouse.id == UserWarehouse.warehouse_id)
+    )
+    if filters:
+        count_stmt = count_stmt.where(*filters)
+    total = db.scalar(count_stmt) or 0
+
+    page = max(page, 1)
+    page_size = min(max(page_size, 1), 100)
+    offset = (page - 1) * page_size
+
+    stmt = (
         select(User)
+        .join(Role, Role.id == User.role_id)
+        .outerjoin(UserWarehouse, UserWarehouse.user_id == User.id)
+        .outerjoin(Warehouse, Warehouse.id == UserWarehouse.warehouse_id)
         .options(
             joinedload(User.role),
             joinedload(User.warehouse_assignment).joinedload(
@@ -149,9 +196,20 @@ def list_users(db: Session) -> UserListResponse:
             ),
         )
         .order_by(User.created_at.desc())
-    ).unique().all()
+        .offset(offset)
+        .limit(page_size)
+    )
+    if filters:
+        stmt = stmt.where(*filters)
+
+    users = db.scalars(stmt).unique().all()
     items = [serialize_user(u) for u in users]
-    return UserListResponse(items=items, total=len(items))
+    return UserListResponse(
+        items=items,
+        total=total,
+        page=page,
+        page_size=page_size,
+    )
 
 
 def get_user(db: Session, current: CurrentUser, user_id: UUID):

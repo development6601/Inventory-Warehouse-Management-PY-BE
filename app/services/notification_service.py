@@ -461,6 +461,7 @@ def list_notifications(
     db: Session,
     current: CurrentUser,
     *,
+    q: str | None = None,
     unread_only: bool | None = None,
     event_type: str | None = None,
     alert_status: str | None = None,
@@ -488,6 +489,14 @@ def list_notifications(
         )
 
     filters = [Notification.recipient_user_id == current.id]
+    if q:
+        pattern = f"%{q.strip()}%"
+        filters.append(
+            or_(
+                Notification.title.ilike(pattern),
+                Notification.message.ilike(pattern),
+            )
+        )
     if unread_only is True:
         filters.append(Notification.is_read.is_(False))
     elif unread_only is False:

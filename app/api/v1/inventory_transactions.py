@@ -22,42 +22,17 @@ router = APIRouter(prefix="/inventory-transactions", tags=["Inventory Transactio
     "",
     response_model=InventoryTransactionListResponse,
     summary="List inventory history",
-    description=(
-        "Append-only stock history (IN / OUT / ADJUSTMENT / TRANSFER). "
-        "Optional filters may be combined (product_id and sku are optional filters, "
-        "not exclusive identity fields)."
-    ),
 )
 def list_transactions(
     db: Annotated[Session, Depends(get_db)],
     current: Annotated[CurrentUser, Depends(require_permission("transaction.list"))],
-    warehouse_code: Annotated[
-        str | None,
-        Query(max_length=30, description="Filter by warehouse code."),
-    ] = None,
-    product_id: Annotated[
-        UUID | None,
-        Query(description="Optional filter by product UUID."),
-    ] = None,
-    sku: Annotated[
-        str | None,
-        Query(max_length=100, description="Optional filter by product SKU."),
-    ] = None,
-    transaction_type: Annotated[
-        str | None,
-        Query(
-            max_length=30,
-            description="IN | OUT | ADJUSTMENT | TRANSFER.",
-        ),
-    ] = None,
-    reference_number: Annotated[str | None, Query(max_length=100)] = None,
+    warehouse_code: Annotated[str | None, Query(max_length=30)] = None,
+    product_id: Annotated[UUID | None, Query()] = None,
+    transaction_type: Annotated[str | None, Query(max_length=30)] = None,
     transfer_id: Annotated[UUID | None, Query()] = None,
     date_from: Annotated[date | None, Query()] = None,
     date_to: Annotated[date | None, Query()] = None,
-    q: Annotated[
-        str | None,
-        Query(max_length=255, description="Search SKU, name, reference, or reason."),
-    ] = None,
+    q: Annotated[str | None, Query(max_length=255)] = None,
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
 ):
@@ -66,9 +41,7 @@ def list_transactions(
         current,
         warehouse_code=warehouse_code,
         product_id=product_id,
-        sku=sku,
         transaction_type=transaction_type,
-        reference_number=reference_number,
         transfer_id=transfer_id,
         date_from=date_from,
         date_to=date_to,

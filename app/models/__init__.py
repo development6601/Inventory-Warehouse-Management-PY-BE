@@ -9,6 +9,7 @@ from app.models.constants import (
     TransferDirection,
     UnitCode,
 )
+from app.models.idempotency_key import IdempotencyKey
 from app.models.inventory import Inventory
 from app.models.inventory_transaction import InventoryTransaction
 from app.models.notification import Notification
@@ -30,6 +31,7 @@ __all__ = [
     "Base",
     "AuditLog",
     "Category",
+    "IdempotencyKey",
     "Inventory",
     "InventoryTransaction",
     "InventoryTransactionType",

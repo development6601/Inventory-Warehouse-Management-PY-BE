@@ -80,11 +80,11 @@ def _parse_optional_decimal(value: str | None, *, field_name: str) -> Decimal | 
 async def create_product(
     db: Annotated[Session, Depends(get_db)],
     current: Annotated[CurrentUser, Depends(require_permission("product.create"))],
-    sku: Annotated[str, Form(min_length=1, max_length=100)],
-    name: Annotated[str, Form(min_length=1, max_length=255)],
-    unit_code: Annotated[ProductUnitCode, Form()],
-    minimum_stock_threshold: Annotated[str, Form()],
-    images: Annotated[list[UploadFile], File()],
+    sku: Annotated[str, Form(..., min_length=1, max_length=100)],
+    name: Annotated[str, Form(..., min_length=1, max_length=255)],
+    unit_code: Annotated[ProductUnitCode, Form(...)],
+    minimum_stock_threshold: Annotated[str, Form(...)],
+    images: Annotated[list[UploadFile], File(..., min_length=1)],
     description: Annotated[str | None, Form()] = None,
     category_id: Annotated[str | None, Form()] = None,
     category_name: Annotated[str | None, Form()] = None,
@@ -140,7 +140,6 @@ def list_products(
     current: Annotated[CurrentUser, Depends(require_permission("product.list"))],
     is_active: Annotated[bool | None, Query()] = None,
     category_id: Annotated[UUID | None, Query()] = None,
-    category_name: Annotated[str | None, Query(max_length=150)] = None,
     unit_code: Annotated[ProductUnitCode | None, Query()] = None,
     q: Annotated[str | None, Query(max_length=255)] = None,
     page: Annotated[int, Query(ge=1)] = 1,
@@ -151,7 +150,6 @@ def list_products(
         current,
         is_active=is_active,
         category_id=category_id,
-        category_name=category_name,
         unit_code=unit_code.value if unit_code else None,
         q=q,
         page=page,
@@ -168,7 +166,7 @@ def list_products(
 async def import_products_csv(
     db: Annotated[Session, Depends(get_db)],
     current: Annotated[CurrentUser, Depends(require_permission("product.create"))],
-    file: Annotated[UploadFile, File()],
+    file: Annotated[UploadFile, File(...)],
 ):
     try:
         return product_csv_service.import_products_csv(db, current, file)
@@ -188,7 +186,6 @@ def export_products_csv(
     current: Annotated[CurrentUser, Depends(require_permission("product.list"))],
     is_active: Annotated[bool | None, Query()] = None,
     category_id: Annotated[UUID | None, Query()] = None,
-    category_name: Annotated[str | None, Query(max_length=150)] = None,
     unit_code: Annotated[ProductUnitCode | None, Query()] = None,
     q: Annotated[str | None, Query(max_length=255)] = None,
 ):
@@ -197,7 +194,6 @@ def export_products_csv(
         current,
         is_active=is_active,
         category_id=category_id,
-        category_name=category_name,
         unit_code=unit_code.value if unit_code else None,
         q=q,
     )
@@ -260,7 +256,7 @@ async def add_product_images(
     product_id: UUID,
     db: Annotated[Session, Depends(get_db)],
     current: Annotated[CurrentUser, Depends(require_permission("product.update"))],
-    images: Annotated[list[UploadFile], File()],
+    images: Annotated[list[UploadFile], File(..., min_length=1)],
     set_primary_index: Annotated[int | None, Form(ge=0)] = None,
 ):
     # Same pattern as create: files → Cloudinary → URLs → DB rows.

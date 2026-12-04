@@ -74,9 +74,7 @@ def list_transactions(
     *,
     warehouse_code: str | None = None,
     product_id: UUID | None = None,
-    sku: str | None = None,
     transaction_type: str | None = None,
-    reference_number: str | None = None,
     transfer_id: UUID | None = None,
     date_from: date | None = None,
     date_to: date | None = None,
@@ -91,8 +89,6 @@ def list_transactions(
         filters.append(InventoryTransaction.warehouse_id == scoped_wh)
     if product_id is not None:
         filters.append(InventoryTransaction.product_id == product_id)
-    if sku:
-        filters.append(func.lower(Product.sku) == sku.strip().lower())
     if transaction_type:
         cleaned = transaction_type.strip().upper()
         if cleaned not in InventoryTransactionType.ALL:
@@ -103,10 +99,6 @@ def list_transactions(
                 ),
             )
         filters.append(InventoryTransaction.transaction_type == cleaned)
-    if reference_number:
-        filters.append(
-            InventoryTransaction.reference_number == reference_number.strip().upper()
-        )
     if transfer_id is not None:
         filters.append(InventoryTransaction.transfer_id == transfer_id)
     if date_from is not None:

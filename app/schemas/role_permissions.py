@@ -13,6 +13,8 @@ class PermissionItem(BaseModel):
 class PermissionListResponse(BaseModel):
     items: list[PermissionItem]
     total: int
+    page: int
+    page_size: int
     # Echoes the filter when listing a role's assigned permissions; null for full catalog
     role_code: str | None = None
 

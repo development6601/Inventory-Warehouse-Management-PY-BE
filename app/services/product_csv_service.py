@@ -316,7 +316,6 @@ def export_products_csv(
     *,
     is_active: bool | None = None,
     category_id: UUID | None = None,
-    category_name: str | None = None,
     unit_code: str | None = None,
     q: str | None = None,
 ) -> str:
@@ -326,7 +325,6 @@ def export_products_csv(
         current,
         is_active=is_active,
         category_id=category_id,
-        category_name=category_name,
         unit_code=unit_code,
         q=q,
         page=1,
@@ -341,7 +339,6 @@ def export_products_csv(
             current,
             is_active=is_active,
             category_id=category_id,
-            category_name=category_name,
             unit_code=unit_code,
             q=q,
             page=page,

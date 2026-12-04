@@ -45,6 +45,8 @@ class WarehouseListItem(BaseModel):
 class WarehouseListResponse(BaseModel):
     items: list[WarehouseListItem]
     total: int
+    page: int
+    page_size: int
 
 
 class WarehouseUserItem(BaseModel):

@@ -38,6 +38,7 @@ from app.schemas.inventories import (
     StockTransferResponse,
     TransferItemResponse,
 )
+from app.services.idempotency_service import IdempotencyContext, finalize as finalize_idempotency
 
 
 def _gen_reference(prefix: str) -> str:
@@ -279,7 +280,6 @@ def list_inventories(
     *,
     warehouse_code: str | None = None,
     product_id: UUID | None = None,
-    sku: str | None = None,
     q: str | None = None,
     low_stock_only: bool | None = None,
     page: int = 1,
@@ -292,8 +292,6 @@ def list_inventories(
         filters.append(Inventory.warehouse_id == scoped_wh)
     if product_id is not None:
         filters.append(Inventory.product_id == product_id)
-    if sku:
-        filters.append(func.lower(Product.sku) == sku.strip().lower())
     if q:
         pattern = f"%{q.strip()}%"
         filters.append(or_(Product.sku.ilike(pattern), Product.name.ilike(pattern)))
@@ -385,6 +383,7 @@ def stock_in(
     db: Session,
     current: CurrentUser,
     payload: StockInRequest,
+    idempotency: IdempotencyContext | None = None,
 ) -> StockMutationResponse:
     """Receive goods: increase stock and log type IN."""
     warehouse = _get_warehouse_by_code(db, payload.warehouse_code)
@@ -450,24 +449,33 @@ def stock_in(
         updated = []
     else:
         updated = low_rows
-    db.commit()
-    emit_notifications_after_commit(created)
-    emit_notifications_after_commit(updated, event="notification_updated")
 
+    db.flush()
     refreshed = _load_inventory(db, inv.id)
     assert refreshed is not None
-    return StockMutationResponse(
+    response = StockMutationResponse(
         inventory=_to_inventory_response(refreshed),
         reference_number=ref,
         transaction_id=tx.id,
         message="Stock-in recorded successfully.",
     )
+    finalize_idempotency(
+        db,
+        idempotency,
+        status_code=201,
+        response_body=response.model_dump(mode="json"),
+    )
+    db.commit()
+    emit_notifications_after_commit(created)
+    emit_notifications_after_commit(updated, event="notification_updated")
+    return response
 
 
 def stock_out(
     db: Session,
     current: CurrentUser,
     payload: StockOutRequest,
+    idempotency: IdempotencyContext | None = None,
 ) -> StockMutationResponse:
     """Issue/consume stock; never goes below zero (clear available/requested message)."""
     warehouse = _get_warehouse_by_code(db, payload.warehouse_code)
@@ -538,24 +546,33 @@ def stock_out(
         updated = []
     else:
         updated = low_rows
-    db.commit()
-    emit_notifications_after_commit(created)
-    emit_notifications_after_commit(updated, event="notification_updated")
 
+    db.flush()
     refreshed = _load_inventory(db, inv.id)
     assert refreshed is not None
-    return StockMutationResponse(
+    response = StockMutationResponse(
         inventory=_to_inventory_response(refreshed),
         reference_number=ref,
         transaction_id=tx.id,
         message="Stock-out recorded successfully.",
     )
+    finalize_idempotency(
+        db,
+        idempotency,
+        status_code=200,
+        response_body=response.model_dump(mode="json"),
+    )
+    db.commit()
+    emit_notifications_after_commit(created)
+    emit_notifications_after_commit(updated, event="notification_updated")
+    return response
 
 
 def adjust_stock(
     db: Session,
     current: CurrentUser,
     payload: StockAdjustRequest,
+    idempotency: IdempotencyContext | None = None,
 ) -> StockMutationResponse:
     """Signed correction (+/−). Reason is required by the request schema."""
     warehouse = _get_warehouse_by_code(db, payload.warehouse_code)
@@ -644,18 +661,26 @@ def adjust_stock(
         updated = []
     else:
         updated = low_rows
-    db.commit()
-    emit_notifications_after_commit(created)
-    emit_notifications_after_commit(updated, event="notification_updated")
 
+    db.flush()
     refreshed = _load_inventory(db, inv.id)
     assert refreshed is not None
-    return StockMutationResponse(
+    response = StockMutationResponse(
         inventory=_to_inventory_response(refreshed),
         reference_number=ref,
         transaction_id=tx.id,
         message="Stock adjustment recorded successfully.",
     )
+    finalize_idempotency(
+        db,
+        idempotency,
+        status_code=200,
+        response_body=response.model_dump(mode="json"),
+    )
+    db.commit()
+    emit_notifications_after_commit(created)
+    emit_notifications_after_commit(updated, event="notification_updated")
+    return response
 
 
 def _to_transfer_response(transfer: StockTransfer) -> StockTransferResponse:
@@ -688,6 +713,7 @@ def create_transfer(
     db: Session,
     current: CurrentUser,
     payload: StockTransferCreateRequest,
+    idempotency: IdempotencyContext | None = None,
 ) -> StockTransferResponse:
     """Move stock source → destination as one document (who + optional why).
 
@@ -906,10 +932,7 @@ def create_transfer(
         else:
             updated.extend(dest_rows)
 
-    db.commit()
-    emit_notifications_after_commit(created)
-    emit_notifications_after_commit(updated, event="notification_updated")
-
+    db.flush()
     loaded = db.scalar(
         select(StockTransfer)
         .where(StockTransfer.id == transfer.id)
@@ -921,7 +944,17 @@ def create_transfer(
         )
     )
     assert loaded is not None
-    return _to_transfer_response(loaded)
+    response = _to_transfer_response(loaded)
+    finalize_idempotency(
+        db,
+        idempotency,
+        status_code=201,
+        response_body=response.model_dump(mode="json"),
+    )
+    db.commit()
+    emit_notifications_after_commit(created)
+    emit_notifications_after_commit(updated, event="notification_updated")
+    return response
 
 
 def get_transfer(
@@ -961,9 +994,9 @@ def list_transfers(
     db: Session,
     current: CurrentUser,
     *,
+    q: str | None = None,
     source_warehouse_code: str | None = None,
     destination_warehouse_code: str | None = None,
-    reference_number: str | None = None,
     date_from: datetime | None = None,
     date_to: datetime | None = None,
     page: int = 1,
@@ -979,6 +1012,14 @@ def list_transfers(
             )
         )
 
+    if q:
+        pattern = f"%{q.strip()}%"
+        filters.append(
+            or_(
+                StockTransfer.reference_number.ilike(pattern),
+                StockTransfer.reason.ilike(pattern),
+            )
+        )
     if source_warehouse_code:
         src = _get_warehouse_by_code(db, source_warehouse_code)
         if not current.is_admin and src.id != current.warehouse_id:
@@ -990,10 +1031,6 @@ def list_transfers(
     if destination_warehouse_code:
         dst = _get_warehouse_by_code(db, destination_warehouse_code)
         filters.append(StockTransfer.destination_warehouse_id == dst.id)
-    if reference_number:
-        filters.append(
-            StockTransfer.reference_number == reference_number.strip().upper()
-        )
     if date_from is not None:
         filters.append(StockTransfer.created_at >= date_from)
     if date_to is not None:

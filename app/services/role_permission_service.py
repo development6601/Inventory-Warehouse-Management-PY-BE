@@ -7,8 +7,8 @@ and list the catalog (optionally filtered to a role).
 from __future__ import annotations
 
 from fastapi import HTTPException, status
-from sqlalchemy import select
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy import func, or_, select
+from sqlalchemy.orm import Session
 
 from app.models import Permission, Role, RolePermission
 from app.models.constants import RoleCode
@@ -78,25 +78,55 @@ def list_permissions(
     *,
     role_code: str | None = None,
     module: str | None = None,
+    q: str | None = None,
+    page: int = 1,
+    page_size: int = 20,
 ) -> PermissionListResponse:
     """Full catalog, or only permissions currently linked to `role_code`."""
     echoed_role: str | None = None
-    stmt = select(Permission).order_by(
-        Permission.module, Permission.action, Permission.name
-    )
+    filters = []
+    role_id = None
 
     if role_code is not None and role_code.strip():
         role = _get_role_or_404(db, role_code)
         echoed_role = role.code
-        stmt = (
-            select(Permission)
-            .join(RolePermission, RolePermission.permission_id == Permission.id)
-            .where(RolePermission.role_id == role.id)
-            .order_by(Permission.module, Permission.action, Permission.name)
+        role_id = role.id
+    if module is not None and module.strip():
+        filters.append(Permission.module == module.strip().lower())
+    if q:
+        pattern = f"%{q.strip()}%"
+        filters.append(
+            or_(
+                Permission.name.ilike(pattern),
+                Permission.module.ilike(pattern),
+                Permission.action.ilike(pattern),
+                Permission.description.ilike(pattern),
+            )
         )
 
-    if module is not None and module.strip():
-        stmt = stmt.where(Permission.module == module.strip().lower())
+    count_stmt = select(func.count()).select_from(Permission)
+    stmt = select(Permission)
+    if role_id is not None:
+        count_stmt = count_stmt.join(
+            RolePermission, RolePermission.permission_id == Permission.id
+        ).where(RolePermission.role_id == role_id)
+        stmt = stmt.join(
+            RolePermission, RolePermission.permission_id == Permission.id
+        ).where(RolePermission.role_id == role_id)
+    if filters:
+        count_stmt = count_stmt.where(*filters)
+        stmt = stmt.where(*filters)
+
+    total = db.scalar(count_stmt) or 0
+
+    page = max(page, 1)
+    page_size = min(max(page_size, 1), 100)
+    offset = (page - 1) * page_size
+    stmt = (
+        stmt.order_by(Permission.module, Permission.action, Permission.name)
+        .offset(offset)
+        .limit(page_size)
+    )
 
     rows = db.scalars(stmt).all()
     items = [
@@ -110,7 +140,9 @@ def list_permissions(
     ]
     return PermissionListResponse(
         items=items,
-        total=len(items),
+        total=total,
+        page=page,
+        page_size=page_size,
         role_code=echoed_role,
     )
 

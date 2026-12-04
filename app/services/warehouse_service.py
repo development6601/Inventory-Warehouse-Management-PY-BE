@@ -4,7 +4,7 @@ import re
 from uuid import UUID
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.deps import CurrentUser
@@ -100,12 +100,47 @@ def create_warehouse(db: Session, payload: WarehouseCreateRequest) -> WarehouseR
     return _to_warehouse_response(db, warehouse)
 
 
-def list_warehouses(db: Session, current: CurrentUser) -> WarehouseListResponse:
-    stmt = select(Warehouse).order_by(Warehouse.warehouse_code)
+def list_warehouses(
+    db: Session,
+    current: CurrentUser,
+    *,
+    q: str | None = None,
+    is_active: bool | None = None,
+    page: int = 1,
+    page_size: int = 20,
+) -> WarehouseListResponse:
+    filters = []
     if not current.is_admin:
         if current.warehouse_id is None:
-            return WarehouseListResponse(items=[], total=0)
-        stmt = stmt.where(Warehouse.id == current.warehouse_id)
+            page_size = min(max(page_size, 1), 100)
+            return WarehouseListResponse(
+                items=[], total=0, page=max(page, 1), page_size=page_size
+            )
+        filters.append(Warehouse.id == current.warehouse_id)
+    if is_active is not None:
+        filters.append(Warehouse.is_active.is_(is_active))
+    if q:
+        pattern = f"%{q.strip()}%"
+        filters.append(
+            or_(
+                Warehouse.warehouse_code.ilike(pattern),
+                Warehouse.name.ilike(pattern),
+                Warehouse.location.ilike(pattern),
+            )
+        )
+
+    count_stmt = select(func.count()).select_from(Warehouse)
+    if filters:
+        count_stmt = count_stmt.where(*filters)
+    total = db.scalar(count_stmt) or 0
+
+    page = max(page, 1)
+    page_size = min(max(page_size, 1), 100)
+    offset = (page - 1) * page_size
+
+    stmt = select(Warehouse).order_by(Warehouse.warehouse_code).offset(offset).limit(page_size)
+    if filters:
+        stmt = stmt.where(*filters)
 
     warehouses = db.scalars(stmt).all()
     items: list[WarehouseListItem] = []
@@ -131,7 +166,12 @@ def list_warehouses(db: Session, current: CurrentUser) -> WarehouseListResponse:
                 managers_count=managers_count or 0,
             )
         )
-    return WarehouseListResponse(items=items, total=len(items))
+    return WarehouseListResponse(
+        items=items,
+        total=total,
+        page=page,
+        page_size=page_size,
+    )
 
 
 def get_warehouse(db: Session, current: CurrentUser, warehouse_id: UUID) -> WarehouseResponse:

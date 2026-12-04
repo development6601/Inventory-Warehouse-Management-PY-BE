@@ -3,7 +3,7 @@ from __future__ import annotations
 from uuid import UUID
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, inspect, select, text
+from sqlalchemy import func, inspect, or_, select, text
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.core.deps import CurrentUser
@@ -294,7 +294,6 @@ def list_products(
     *,
     is_active: bool | None = None,
     category_id: UUID | None = None,
-    category_name: str | None = None,
     unit_code: str | None = None,
     q: str | None = None,
     page: int = 1,
@@ -306,14 +305,16 @@ def list_products(
         filters.append(Product.is_active.is_(is_active))
     if category_id is not None:
         filters.append(Product.category_id == category_id)
-    if category_name:
-        filters.append(func.lower(Category.name) == category_name.strip().lower())
     if unit_code:
         filters.append(Product.unit_code == unit_code.upper())
     if q:
         pattern = f"%{q.strip()}%"
         filters.append(
-            (Product.sku.ilike(pattern)) | (Product.name.ilike(pattern))
+            or_(
+                Product.sku.ilike(pattern),
+                Product.name.ilike(pattern),
+                Category.name.ilike(pattern),
+            )
         )
 
     count_stmt = (

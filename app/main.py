@@ -97,6 +97,33 @@ def _swagger_file_pickers(schema: dict) -> None:
         fix_schema_node(component)
 
 
+def _swagger_required_ref_asterisks(schema: dict) -> None:
+    """Swagger UI often skips the red * when a required property is a bare $ref.
+
+    Wrap those properties as allOf[{$ref}] so required markers render.
+    """
+
+    for component in (schema.get("components") or {}).get("schemas", {}).values():
+        if not isinstance(component, dict):
+            continue
+        required = set(component.get("required") or [])
+        if not required:
+            continue
+        props = component.get("properties")
+        if not isinstance(props, dict):
+            continue
+        for name in required:
+            prop = props.get(name)
+            if not isinstance(prop, dict) or "$ref" not in prop:
+                continue
+            wrapped: dict = {"allOf": [{"$ref": prop["$ref"]}]}
+            if "title" in prop:
+                wrapped["title"] = prop["title"]
+            if "description" in prop:
+                wrapped["description"] = prop["description"]
+            props[name] = wrapped
+
+
 def custom_openapi():
     if app.openapi_schema:
         return app.openapi_schema
@@ -108,6 +135,7 @@ def custom_openapi():
         tags=app.openapi_tags,
     )
     _swagger_file_pickers(schema)
+    _swagger_required_ref_asterisks(schema)
     app.openapi_schema = schema
     return app.openapi_schema
 

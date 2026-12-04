@@ -23,26 +23,17 @@ router = APIRouter(prefix="/notifications", tags=["Notifications"])
 def list_my_notifications(
     db: Annotated[Session, Depends(get_db)],
     current: Annotated[CurrentUser, Depends(require_permission("notification.list"))],
+    q: Annotated[str | None, Query(max_length=255)] = None,
     unread_only: Annotated[bool | None, Query()] = None,
-    event_type: Annotated[
-        str | None,
-        Query(
-            description=(
-                "Filter by operation: STOCK_IN, STOCK_OUT, STOCK_ADJUST, "
-                "STOCK_TRANSFER, LOW_STOCK"
-            ),
-        ),
-    ] = None,
-    alert_status: Annotated[
-        str | None,
-        Query(description="For low-stock cards: ACTIVE or RESOLVED"),
-    ] = None,
+    event_type: Annotated[str | None, Query(max_length=40)] = None,
+    alert_status: Annotated[str | None, Query(max_length=30)] = None,
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
 ):
     return notification_service.list_notifications(
         db,
         current,
+        q=q,
         unread_only=unread_only,
         event_type=event_type,
         alert_status=alert_status,

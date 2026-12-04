@@ -156,6 +156,8 @@ class AdminUpdateUserRequest(BaseModel):
 class UserListResponse(BaseModel):
     items: list[UserPublic]
     total: int
+    page: int
+    page_size: int
 
 
 class UserStatusResponse(BaseModel):

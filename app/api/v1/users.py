@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from app.core.deps import CurrentUser, get_current_user, require_permission
@@ -71,8 +71,22 @@ def create_user(
 def list_users(
     db: Annotated[Session, Depends(get_db)],
     _: Annotated[CurrentUser, Depends(require_permission("user.list"))],
+    q: Annotated[str | None, Query(max_length=255)] = None,
+    is_active: Annotated[bool | None, Query()] = None,
+    role_code: Annotated[str | None, Query(max_length=30)] = None,
+    warehouse_code: Annotated[str | None, Query(max_length=30)] = None,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 20,
 ):
-    return user_service.list_users(db)
+    return user_service.list_users(
+        db,
+        q=q,
+        is_active=is_active,
+        role_code=role_code,
+        warehouse_code=warehouse_code,
+        page=page,
+        page_size=page_size,
+    )
 
 
 @router.get(

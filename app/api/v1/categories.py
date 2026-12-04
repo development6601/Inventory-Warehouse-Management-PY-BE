@@ -33,26 +33,10 @@ def create_category(
 def list_categories(
     db: Annotated[Session, Depends(get_db)],
     _: Annotated[CurrentUser, Depends(require_permission("category.list"))],
-    is_active: Annotated[
-        bool | None,
-        Query(description="Filter by status. true = active only, false = inactive only."),
-    ] = None,
-    q: Annotated[
-        str | None,
-        Query(
-            max_length=150,
-            description=(
-                "Search text. Matches category name (partial, case-insensitive). "
-                "Example: q=grain returns categories whose name contains 'grain'."
-            ),
-            examples=["Grains", "oil"],
-        ),
-    ] = None,
-    page: Annotated[int, Query(ge=1, description="Page number (starts at 1).")] = 1,
-    page_size: Annotated[
-        int,
-        Query(ge=1, le=100, description="How many rows to return per page (max 100)."),
-    ] = 20,
+    is_active: Annotated[bool | None, Query()] = None,
+    q: Annotated[str | None, Query(max_length=150)] = None,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 20,
 ):
     return category_service.list_categories(
         db,

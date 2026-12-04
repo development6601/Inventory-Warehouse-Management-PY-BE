@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from app.core.deps import CurrentUser, require_permission
@@ -44,8 +44,19 @@ def create_warehouse(
 def list_warehouses(
     db: Annotated[Session, Depends(get_db)],
     current: Annotated[CurrentUser, Depends(require_permission("warehouse.list"))],
+    q: Annotated[str | None, Query(max_length=255)] = None,
+    is_active: Annotated[bool | None, Query()] = None,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 20,
 ):
-    return warehouse_service.list_warehouses(db, current)
+    return warehouse_service.list_warehouses(
+        db,
+        current,
+        q=q,
+        is_active=is_active,
+        page=page,
+        page_size=page_size,
+    )
 
 
 @router.get(

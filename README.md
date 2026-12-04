@@ -53,6 +53,7 @@ FastAPI backend for multi-warehouse inventory: users/roles, warehouses, products
 - Live stock in `inventories.current_stock` (product × warehouse)
 - Stock-in, stock-out, adjustment (signed delta + required reason), multi-product transfer
 - Negative stock blocked; row locks; auto `reference_number`
+- Optional `Idempotency-Key` header (8–128 chars) on stock-in / stock-out / adjust / transfer: same key + same body replays the first response (no second stock change); same key + different body → `409`. Omit the header for legacy/Swagger one-shot calls.
 
 ### Module 5 — Inventory Transaction History
 - Every stock change writes `inventory_transactions`
@@ -95,8 +96,10 @@ Single-company. No `companies` table. Units are code constants. Reports are quer
 | categories, products, product_images | 2 | global catalog; URL images |
 | inventories | 4 | `current_stock` |
 | stock_transfers, stock_transfer_items | 4 | transfer documents |
+| idempotency_keys | 4 | optional stock-write dedupe |
 | inventory_transactions | 5 | immutable history |
 | **stock_alerts** | **6** | ACTIVE / RESOLVED |
+| **notifications** | **6** | per-recipient inbox |
 
 Not created: `companies`, `units_of_measure`, `warehouse_product_thresholds`, report-save tables.
 

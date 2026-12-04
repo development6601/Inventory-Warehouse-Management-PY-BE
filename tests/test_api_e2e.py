@@ -33,6 +33,7 @@ from app.database.connection import SessionLocal, engine
 from app.main import app
 from app.models import (
     Category,
+    IdempotencyKey,
     Inventory,
     InventoryTransaction,
     Notification,
@@ -63,6 +64,7 @@ TRACKED_TABLES = [
     "inventory_transactions",
     "stock_alerts",
     "notifications",
+    "idempotency_keys",
     "refresh_tokens",
     "password_reset_tokens",
 ]
@@ -340,7 +342,7 @@ class TestTracker:
             if all_cats:
                 db.execute(delete(Category).where(Category.id.in_(all_cats)))
 
-            # 6. User tokens & warehouse assignments
+            # 6. User tokens, idempotency keys & warehouse assignments
             if all_users:
                 db.execute(
                     delete(PasswordResetToken).where(
@@ -349,6 +351,9 @@ class TestTracker:
                 )
                 db.execute(
                     delete(RefreshToken).where(RefreshToken.user_id.in_(all_users))
+                )
+                db.execute(
+                    delete(IdempotencyKey).where(IdempotencyKey.user_id.in_(all_users))
                 )
 
             uw_conds = []
@@ -1804,7 +1809,7 @@ def test_modules4_and_5_full_stock_and_history_workflow(
 
     # 8. Module 5: Transaction History verification
     r_txs = client.get(
-        f"/api/v1/inventory-transactions?warehouse_code={wh_a_code}&sku={sku_kg}",
+        f"/api/v1/inventory-transactions?warehouse_code={wh_a_code}&q={sku_kg}",
         headers=staff_a["headers"],
     )
     assert r_txs.status_code == 200
@@ -1856,7 +1861,7 @@ def test_modules4_and_5_full_stock_and_history_workflow(
     # Date filter
     today_str = date.today().isoformat()
     r_date = client.get(
-        f"/api/v1/inventory-transactions?date_from={today_str}&date_to={today_str}&sku={sku_kg}",
+        f"/api/v1/inventory-transactions?date_from={today_str}&date_to={today_str}&q={sku_kg}",
         headers=admin_hdr,
     )
     assert r_date.status_code == 200
@@ -2261,3 +2266,95 @@ def test_notifications_stock_and_low_stock_permissions(
 
     # Staff cannot list notifications.
     assert client.get("/api/v1/notifications", headers=staff_hdr).status_code == 403
+
+
+def test_stock_mutation_idempotency_key(
+    client: TestClient, workflow_env: dict[str, Any], tracker: TestTracker, run_tag: str
+):
+    """Optional Idempotency-Key: replay same body; 409 on different body; no-key still doubles."""
+    admin_hdr = workflow_env["admin"]["headers"]
+    mgr = workflow_env["mgr_a"]
+    wh_code = workflow_env["w_a"]["warehouse_code"]
+
+    r_cat = client.post(
+        "/api/v1/categories",
+        headers=admin_hdr,
+        json={"name": f"IdemCat_{run_tag}"},
+    )
+    assert r_cat.status_code == 201
+    cat_id = r_cat.json()["id"]
+    tracker.category_ids.add(UUID(cat_id))
+
+    sku = f"IDEM-{run_tag}"
+    r_p = _post_product(
+        client,
+        admin_hdr,
+        sku=sku,
+        name=f"Idem Product {run_tag}",
+        category_id=cat_id,
+        unit_code="UNIT",
+        minimum_stock_threshold="5.000",
+        price="10.00",
+    )
+    assert r_p.status_code == 201
+    tracker.product_ids.add(UUID(r_p.json()["id"]))
+
+    body = {
+        "warehouse_code": wh_code,
+        "sku": sku,
+        "quantity": "7.000",
+        "notes": "idem-po",
+    }
+    key = f"idem-key-{run_tag}-001"
+    headers = {**mgr["headers"], "Idempotency-Key": key}
+
+    r1 = client.post("/api/v1/inventories/stock-in", headers=headers, json=body)
+    assert r1.status_code == 201, r1.text
+    first = r1.json()
+    assert Decimal(first["inventory"]["current_stock"]) == Decimal("7.000")
+    assert r1.headers.get("Idempotency-Replayed") is None
+
+    r2 = client.post("/api/v1/inventories/stock-in", headers=headers, json=body)
+    assert r2.status_code == 201, r2.text
+    assert r2.headers.get("Idempotency-Replayed") == "true"
+    second = r2.json()
+    assert second["reference_number"] == first["reference_number"]
+    assert second["transaction_id"] == first["transaction_id"]
+    assert Decimal(second["inventory"]["current_stock"]) == Decimal("7.000")
+
+    r_conflict = client.post(
+        "/api/v1/inventories/stock-in",
+        headers=headers,
+        json={**body, "quantity": "9.000"},
+    )
+    assert r_conflict.status_code == 409
+    assert "different request body" in r_conflict.json()["detail"].lower()
+
+    # Stock still 7 after conflict
+    r_list = client.get(
+        f"/api/v1/inventories?warehouse_code={wh_code}&q={sku}",
+        headers=mgr["headers"],
+    )
+    assert r_list.status_code == 200
+    items = r_list.json()["items"]
+    assert len(items) == 1
+    assert Decimal(items[0]["current_stock"]) == Decimal("7.000")
+
+    # Without key, a second post still mutates (optional header).
+    r3 = client.post(
+        "/api/v1/inventories/stock-in",
+        headers=mgr["headers"],
+        json={**body, "quantity": "3.000", "notes": "no-key"},
+    )
+    assert r3.status_code == 201
+    assert Decimal(r3.json()["inventory"]["current_stock"]) == Decimal("10.000")
+
+    # Another user may reuse the same key string independently.
+    admin_key_headers = {**admin_hdr, "Idempotency-Key": key}
+    r_admin = client.post(
+        "/api/v1/inventories/stock-in",
+        headers=admin_key_headers,
+        json={**body, "quantity": "1.000", "notes": "admin-same-key"},
+    )
+    assert r_admin.status_code == 201, r_admin.text
+    assert Decimal(r_admin.json()["inventory"]["current_stock"]) == Decimal("11.000")
