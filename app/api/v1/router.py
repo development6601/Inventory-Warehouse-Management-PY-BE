@@ -5,11 +5,11 @@ from app.api.v1 import (
     categories,
     inventories,
     inventory_transactions,
+    notifications,
     permissions,
     products,
     reports,
     roles,
-    stock_alerts,
     units,
     users,
     warehouses,
@@ -28,5 +28,5 @@ api_router.include_router(categories.router)
 api_router.include_router(products.router)
 api_router.include_router(inventories.router)
 api_router.include_router(inventory_transactions.router)
-api_router.include_router(stock_alerts.router)
+api_router.include_router(notifications.router)
 api_router.include_router(reports.router)

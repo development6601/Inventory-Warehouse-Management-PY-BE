@@ -39,6 +39,42 @@ class AlertStatus:
     ALL: tuple[str, ...] = (ACTIVE, RESOLVED)
 
 
+class AlertSyncResult:
+    """Outcome of sync_alert_for_inventory (drives LOW_STOCK notifications)."""
+
+    CREATED = "created"
+    REFRESHED = "refreshed"
+    RESOLVED = "resolved"
+    NOOP = "noop"
+
+
+class NotificationEventType:
+    """Inbox event types for notifications."""
+
+    STOCK_IN = "STOCK_IN"
+    STOCK_OUT = "STOCK_OUT"
+    STOCK_ADJUST = "STOCK_ADJUST"
+    STOCK_TRANSFER = "STOCK_TRANSFER"
+    LOW_STOCK = "LOW_STOCK"
+
+    ALL: tuple[str, ...] = (
+        STOCK_IN,
+        STOCK_OUT,
+        STOCK_ADJUST,
+        STOCK_TRANSFER,
+        LOW_STOCK,
+    )
+
+    # Permission name suffix after notification.receive.
+    RECEIVE_PERMISSION: dict[str, str] = {
+        STOCK_IN: "notification.receive.stock_in",
+        STOCK_OUT: "notification.receive.stock_out",
+        STOCK_ADJUST: "notification.receive.stock_adjust",
+        STOCK_TRANSFER: "notification.receive.stock_transfer",
+        LOW_STOCK: "notification.receive.low_stock",
+    }
+
+
 class UnitCode:
     """Fixed product units — source of truth in code (not a DB table)."""
 

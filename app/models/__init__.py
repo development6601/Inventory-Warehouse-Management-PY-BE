@@ -11,6 +11,7 @@ from app.models.constants import (
 )
 from app.models.inventory import Inventory
 from app.models.inventory_transaction import InventoryTransaction
+from app.models.notification import Notification
 from app.models.password_reset_token import PasswordResetToken
 from app.models.permission import Permission
 from app.models.product import Product
@@ -32,6 +33,7 @@ __all__ = [
     "Inventory",
     "InventoryTransaction",
     "InventoryTransactionType",
+    "Notification",
     "PasswordResetToken",
     "Permission",
     "Product",

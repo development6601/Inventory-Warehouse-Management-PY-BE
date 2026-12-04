@@ -422,11 +422,35 @@ def update_product(
     db.add(product)
     db.flush()
     # Raising/lowering minimum can open or auto-resolve alerts with no stock move.
+    created_notifs = []
     if threshold_changed:
+        from app.models.constants import AlertSyncResult
+        from app.services import notification_service
         from app.services.stock_alert_service import sync_alerts_for_product_threshold
 
-        sync_alerts_for_product_threshold(db, product)
+        outcomes = sync_alerts_for_product_threshold(db, product)
+        updated_notifs = []
+        for warehouse, sync_result, alert in outcomes:
+            rows = notification_service.apply_low_stock_alert_sync(
+                db,
+                sync_result=sync_result,
+                alert=alert,
+                product=product,
+                warehouse=warehouse,
+                current_stock=alert.current_quantity if alert is not None else product.minimum_stock_threshold,
+            )
+            if sync_result == AlertSyncResult.CREATED:
+                created_notifs.extend(rows)
+            else:
+                updated_notifs.extend(rows)
+    else:
+        updated_notifs = []
     db.commit()
+    if created_notifs or updated_notifs:
+        from app.realtime.socket import emit_notifications_after_commit
+
+        emit_notifications_after_commit(created_notifs)
+        emit_notifications_after_commit(updated_notifs, event="notification_updated")
     return _to_product_response(_get_product_or_404(db, product_id))
 
 

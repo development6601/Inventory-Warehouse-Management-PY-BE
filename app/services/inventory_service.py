@@ -420,11 +420,39 @@ def stock_in(
         performed_by_id=current.id,
         reason=payload.notes,
     )
-    # Local import avoids circular import with stock_alert_service.
+    # Local imports avoid circular deps (alerts ↔ inventory ↔ notifications).
+    from app.models.constants import AlertSyncResult, NotificationEventType
+    from app.realtime.socket import emit_notifications_after_commit
+    from app.services import notification_service
     from app.services.stock_alert_service import sync_alert_for_inventory
 
-    sync_alert_for_inventory(db, product, warehouse, after)
+    sync_result, alert = sync_alert_for_inventory(db, product, warehouse, after)
+    created = notification_service.notify_stock_line(
+        db,
+        event_type=NotificationEventType.STOCK_IN,
+        product=product,
+        warehouse=warehouse,
+        quantity=payload.quantity,
+        reference_number=ref,
+        reason=payload.notes,
+    )
+    low_rows = notification_service.apply_low_stock_alert_sync(
+        db,
+        sync_result=sync_result,
+        alert=alert,
+        product=product,
+        warehouse=warehouse,
+        current_stock=after,
+        reference_number=ref,
+    )
+    if sync_result == AlertSyncResult.CREATED:
+        created.extend(low_rows)
+        updated = []
+    else:
+        updated = low_rows
     db.commit()
+    emit_notifications_after_commit(created)
+    emit_notifications_after_commit(updated, event="notification_updated")
 
     refreshed = _load_inventory(db, inv.id)
     assert refreshed is not None
@@ -481,10 +509,38 @@ def stock_out(
         performed_by_id=current.id,
         reason=payload.notes,
     )
+    from app.models.constants import AlertSyncResult, NotificationEventType
+    from app.realtime.socket import emit_notifications_after_commit
+    from app.services import notification_service
     from app.services.stock_alert_service import sync_alert_for_inventory
 
-    sync_alert_for_inventory(db, product, warehouse, after)
+    sync_result, alert = sync_alert_for_inventory(db, product, warehouse, after)
+    created = notification_service.notify_stock_line(
+        db,
+        event_type=NotificationEventType.STOCK_OUT,
+        product=product,
+        warehouse=warehouse,
+        quantity=payload.quantity,
+        reference_number=ref,
+        reason=payload.notes,
+    )
+    low_rows = notification_service.apply_low_stock_alert_sync(
+        db,
+        sync_result=sync_result,
+        alert=alert,
+        product=product,
+        warehouse=warehouse,
+        current_stock=after,
+        reference_number=ref,
+    )
+    if sync_result == AlertSyncResult.CREATED:
+        created.extend(low_rows)
+        updated = []
+    else:
+        updated = low_rows
     db.commit()
+    emit_notifications_after_commit(created)
+    emit_notifications_after_commit(updated, event="notification_updated")
 
     refreshed = _load_inventory(db, inv.id)
     assert refreshed is not None
@@ -559,10 +615,38 @@ def adjust_stock(
         performed_by_id=current.id,
         reason=payload.reason,
     )
+    from app.models.constants import AlertSyncResult, NotificationEventType
+    from app.realtime.socket import emit_notifications_after_commit
+    from app.services import notification_service
     from app.services.stock_alert_service import sync_alert_for_inventory
 
-    sync_alert_for_inventory(db, product, warehouse, after)
+    sync_result, alert = sync_alert_for_inventory(db, product, warehouse, after)
+    created = notification_service.notify_stock_line(
+        db,
+        event_type=NotificationEventType.STOCK_ADJUST,
+        product=product,
+        warehouse=warehouse,
+        quantity=payload.quantity_delta,
+        reference_number=ref,
+        reason=payload.reason,
+    )
+    low_rows = notification_service.apply_low_stock_alert_sync(
+        db,
+        sync_result=sync_result,
+        alert=alert,
+        product=product,
+        warehouse=warehouse,
+        current_stock=after,
+        reference_number=ref,
+    )
+    if sync_result == AlertSyncResult.CREATED:
+        created.extend(low_rows)
+        updated = []
+    else:
+        updated = low_rows
     db.commit()
+    emit_notifications_after_commit(created)
+    emit_notifications_after_commit(updated, event="notification_updated")
 
     refreshed = _load_inventory(db, inv.id)
     assert refreshed is not None
@@ -695,6 +779,7 @@ def create_transfer(
             if inv is not None:
                 locked[(warehouse_id, product_id)] = inv
 
+    line_alert_outcomes: list[tuple] = []
     for product, qty in resolved:
         source_inv = locked.get((source.id, product.id))
         available = source_inv.current_stock if source_inv is not None else Decimal("0")
@@ -757,12 +842,73 @@ def create_transfer(
             transfer_direction=TransferDirection.IN,
         )
 
+        from app.models.constants import AlertSyncResult
         from app.services.stock_alert_service import sync_alert_for_inventory
 
-        sync_alert_for_inventory(db, product, source, after_src)
-        sync_alert_for_inventory(db, product, dest, after_dest)
+        src_result, src_alert = sync_alert_for_inventory(
+            db, product, source, after_src
+        )
+        dest_result, dest_alert = sync_alert_for_inventory(
+            db, product, dest, after_dest
+        )
+        line_alert_outcomes.append(
+            (product, source, dest, after_src, after_dest, src_result, src_alert, dest_result, dest_alert)
+        )
+
+    from app.realtime.socket import emit_notifications_after_commit
+    from app.services import notification_service
+
+    created = notification_service.notify_stock_transfer(
+        db,
+        source=source,
+        destination=dest,
+        reference_number=ref,
+        transfer_id=transfer.id,
+        lines=resolved,
+        reason=payload.reason,
+    )
+    updated: list = []
+    for (
+        product,
+        src_wh,
+        dest_wh,
+        after_src,
+        after_dest,
+        src_result,
+        src_alert,
+        dest_result,
+        dest_alert,
+    ) in line_alert_outcomes:
+        src_rows = notification_service.apply_low_stock_alert_sync(
+            db,
+            sync_result=src_result,
+            alert=src_alert,
+            product=product,
+            warehouse=src_wh,
+            current_stock=after_src,
+            reference_number=ref,
+        )
+        dest_rows = notification_service.apply_low_stock_alert_sync(
+            db,
+            sync_result=dest_result,
+            alert=dest_alert,
+            product=product,
+            warehouse=dest_wh,
+            current_stock=after_dest,
+            reference_number=ref,
+        )
+        if src_result == AlertSyncResult.CREATED:
+            created.extend(src_rows)
+        else:
+            updated.extend(src_rows)
+        if dest_result == AlertSyncResult.CREATED:
+            created.extend(dest_rows)
+        else:
+            updated.extend(dest_rows)
 
     db.commit()
+    emit_notifications_after_commit(created)
+    emit_notifications_after_commit(updated, event="notification_updated")
 
     loaded = db.scalar(
         select(StockTransfer)

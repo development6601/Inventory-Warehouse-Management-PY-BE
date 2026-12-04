@@ -1,3 +1,7 @@
+import asyncio
+from contextlib import asynccontextmanager
+
+import socketio
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -12,12 +16,25 @@ from app.api.v1 import api_router
 from app.core.config import settings
 from app.core.rate_limit import limiter
 from app.database.connection import engine
+from app.realtime.socket import bind_event_loop, sio
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    # Sync inventory routes run in a threadpool; they need this loop to emit Socket.IO.
+    bind_event_loop(asyncio.get_running_loop())
+    try:
+        yield
+    finally:
+        bind_event_loop(None)
+
 
 app = FastAPI(
     title=settings.app_name,
     version="1.0.0",
     debug=settings.debug,
     description="Inventory & Warehouse Management API.",
+    lifespan=lifespan,
     openapi_tags=[
         {"name": "Auth", "description": "Login, tokens, and password flows."},
         {"name": "Users", "description": "Profile and admin user management."},
@@ -27,7 +44,7 @@ app = FastAPI(
         {"name": "Warehouses", "description": "Warehouse master data."},
         {"name": "Inventory", "description": "On-hand stock and transfers."},
         {"name": "Inventory Transactions", "description": "Stock movement history."},
-        {"name": "Stock Alerts", "description": "Low-stock alerts."},
+        {"name": "Notifications", "description": "Realtime inbox (Socket.IO + REST catch-up)."},
         {"name": "Reports", "description": "Dashboard and stock reports."},
         {"name": "Role Permissions", "description": "Roles and permissions."},
         {"name": "Health", "description": "Health checks."},
@@ -146,3 +163,9 @@ def database_health_check():
             status_code=503,
             detail="Database connection failed. Please try again later.",
         )
+
+
+# ASGI entry for uvicorn when Socket.IO is required:
+#   uvicorn app.main:socket_app --reload
+# Tests keep using FastAPI `app` via TestClient.
+socket_app = socketio.ASGIApp(sio, other_asgi_app=app)

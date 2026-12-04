@@ -215,13 +215,49 @@ PERMISSIONS: list[dict[str, str]] = [
         "name": "alert.list",
         "module": "alert",
         "action": "list",
-        "description": "List low-stock alerts",
+        "description": "Legacy low-stock alert list (REST inbox removed; kept for catalog)",
     },
     {
         "name": "alert.view",
         "module": "alert",
         "action": "view",
-        "description": "View one low-stock alert",
+        "description": "Legacy low-stock alert view (REST inbox removed; kept for catalog)",
+    },
+    {
+        "name": "notification.list",
+        "module": "notification",
+        "action": "list",
+        "description": "List and mark own notifications",
+    },
+    {
+        "name": "notification.receive.stock_in",
+        "module": "notification",
+        "action": "receive_stock_in",
+        "description": "Receive stock-in notifications",
+    },
+    {
+        "name": "notification.receive.stock_out",
+        "module": "notification",
+        "action": "receive_stock_out",
+        "description": "Receive stock-out notifications",
+    },
+    {
+        "name": "notification.receive.stock_adjust",
+        "module": "notification",
+        "action": "receive_stock_adjust",
+        "description": "Receive stock-adjustment notifications",
+    },
+    {
+        "name": "notification.receive.stock_transfer",
+        "module": "notification",
+        "action": "receive_stock_transfer",
+        "description": "Receive stock-transfer notifications",
+    },
+    {
+        "name": "notification.receive.low_stock",
+        "module": "notification",
+        "action": "receive_low_stock",
+        "description": "Receive low-stock notifications",
     },
     {
         "name": "report.summary",
@@ -289,6 +325,9 @@ ROLE_PERMISSION_MAP: dict[str, list[str]] = {
         "transaction.view",
         "alert.list",
         "alert.view",
+        # Inbox + LOW_STOCK only (STOCK_* receive stays Admin-only until Admin grants).
+        "notification.list",
+        "notification.receive.low_stock",
     ],
     RoleCode.STAFF: [
         "user.view",

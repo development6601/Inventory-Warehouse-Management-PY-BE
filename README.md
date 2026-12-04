@@ -27,14 +27,16 @@ FastAPI backend for multi-warehouse inventory: users/roles, warehouses, products
 - Units: fixed in code (`G`, `KG`, `L`, `UNIT`) via `GET /units` (no units table)
 - Products: create/update/status/delete, images via **multipart file upload → Cloudinary → URL in DB**, list/search filters
 - **CSV import/export:** `POST /products/import`, `GET /products/export.csv`
+  - Sheet `image_url` (and optional `image_url_2` / `image_url_3`) may be Google Drive or any public image link
+  - Server **downloads** the image, uploads to **Cloudinary**, stores only the new Cloudinary URL (never the Drive link)
 
-| Rule | Value |
-|------|--------|
+| CSV / image rule | Value |
+|------------------|--------|
 | Image types | jpeg, png, webp only |
 | Max size | 5 MB per image |
 | Images per row | `image_url` required; optional `image_url_2`, `image_url_3` |
 | Max rows | 100 per import |
-| Drive / sheet URL | Must be public (**Anyone with the link**). Server downloads → uploads to Cloudinary → stores **only** the Cloudinary URL (never the Drive/external link) |
+| Drive | Must be **Anyone with the link** — download → Cloudinary → store only Cloudinary URL |
 | Category | `category_name` must already exist |
 | Import mode | All-or-nothing (one bad row → nothing saved) |
 | SKU | Unique in file and in DB |
@@ -57,13 +59,15 @@ FastAPI backend for multi-warehouse inventory: users/roles, warehouses, products
 - Types: `IN`, `OUT`, `ADJUSTMENT`, `TRANSFER` (transfer legs OUT/IN)
 - List/filter/search/paginate history
 
-### Module 6 — Low Stock Alerts
-- `stock_alerts` table; auto create / refresh / resolve on stock moves and minimum change
+### Module 6 — Low Stock Alerts + Notifications
+- `stock_alerts` table still syncs low-stock state (ACTIVE/RESOLVED); **REST inbox removed**
 - Low when `current_stock <= minimum_stock_threshold` (same rule as inventory `is_low_stock`)
-- One ACTIVE alert per product × warehouse; inactive product/warehouse hidden
-- `GET /api/v1/stock-alerts`, `GET /api/v1/stock-alerts/{id}` — Admin all; Manager own warehouse
-- Staff: no alert inbox; warning via inventory `is_low_stock`
-- In-app only (no alert email)
+- One ACTIVE alert per product × warehouse
+- **Notifications inbox:** `GET /api/v1/notifications`, mark one / mark all read
+- Events: `STOCK_IN` / `STOCK_OUT` / `STOCK_ADJUST` / `STOCK_TRANSFER` (Admin only by default) + `LOW_STOCK` (Admin + Manager of that warehouse)
+- Realtime push via Socket.IO (`notification_created`) after DB commit; offline catch-up via REST
+- Run with sockets: `uvicorn app.main:socket_app --reload`
+- Staff: no inbox unless Admin grants receive permissions later
 
 ### Module 7 — Reports & Analytics
 - On-demand Admin APIs (no report save table)
@@ -204,11 +208,12 @@ Shared Render Postgres is often used from local `.env` — migrate/seed updates 
 ```powershell
 alembic upgrade head
 python -m app.scripts.seed
-uvicorn app.main:app --reload
+uvicorn app.main:socket_app --reload
 ```
 
 - Swagger: http://127.0.0.1:8000/docs  
 - Health: http://127.0.0.1:8000/health  
+- Socket.IO: same host/port (use `socket_app` so realtime notifications work)  
 
 Admin: use an existing Admin account on the database (seed does not create users).
 

@@ -35,6 +35,7 @@ from app.models import (
     Category,
     Inventory,
     InventoryTransaction,
+    Notification,
     PasswordResetToken,
     Product,
     ProductImage,
@@ -60,6 +61,8 @@ TRACKED_TABLES = [
     "stock_transfers",
     "stock_transfer_items",
     "inventory_transactions",
+    "stock_alerts",
+    "notifications",
     "refresh_tokens",
     "password_reset_tokens",
 ]
@@ -314,6 +317,17 @@ class TestTracker:
                 db.execute(delete(Inventory).where(or_(*inv_conds)))
             if alert_conds:
                 db.execute(delete(StockAlert).where(or_(*alert_conds)))
+
+            # 3b. Notifications (recipient cascade also covers users; clear product/wh refs)
+            notif_conds = []
+            if all_users:
+                notif_conds.append(Notification.recipient_user_id.in_(all_users))
+            if all_prods:
+                notif_conds.append(Notification.product_id.in_(all_prods))
+            if all_whs:
+                notif_conds.append(Notification.warehouse_id.in_(all_whs))
+            if notif_conds:
+                db.execute(delete(Notification).where(or_(*notif_conds)))
 
             # 4. Product images & products
             if all_prods:
@@ -2057,3 +2071,193 @@ def test_product_csv_import_rejects_bad_row_all_or_nothing(
     )
     assert r_dup.status_code == 422
     assert any("Duplicate SKU" in e["detail"] for e in r_dup.json()["errors"])
+
+
+def test_notifications_stock_and_low_stock_permissions(
+    client: TestClient,
+    workflow_env: dict[str, Any],
+    tracker: TestTracker,
+    run_tag: str,
+):
+    """STOCK_* → Admin only; LOW_STOCK → Admin + Manager; Staff 403; REST alerts gone."""
+    admin_hdr = workflow_env["admin"]["headers"]
+    mgr_hdr = workflow_env["mgr_a"]["headers"]
+    staff_hdr = workflow_env["staff_a"]["headers"]
+    wh_code = workflow_env["w_a"]["warehouse_code"]
+
+    # Old alert inbox removed.
+    assert client.get("/api/v1/stock-alerts", headers=admin_hdr).status_code == 404
+
+    r_cat = client.post(
+        "/api/v1/categories",
+        headers=admin_hdr,
+        json={"name": f"NotifCat_{run_tag}"},
+    )
+    assert r_cat.status_code == 201
+    cat_id = r_cat.json()["id"]
+    tracker.category_ids.add(UUID(cat_id))
+
+    sku = f"NOTIF-{run_tag}"
+    r_p = _post_product(
+        client,
+        admin_hdr,
+        sku=sku,
+        name=f"Notif Product {run_tag}",
+        category_id=cat_id,
+        unit_code="KG",
+        minimum_stock_threshold="10",
+    )
+    assert r_p.status_code == 201
+    product_id = UUID(r_p.json()["id"])
+    tracker.product_ids.add(product_id)
+
+    # Stock-in above threshold → STOCK_IN for Admin, no LOW_STOCK.
+    r_in = client.post(
+        "/api/v1/inventories/stock-in",
+        headers=admin_hdr,
+        json={"warehouse_code": wh_code, "sku": sku, "quantity": "20"},
+    )
+    assert r_in.status_code == 201
+
+    r_admin_list = client.get("/api/v1/notifications", headers=admin_hdr)
+    assert r_admin_list.status_code == 200
+    admin_items = r_admin_list.json()["items"]
+    assert any(
+        i["event_type"] == "STOCK_IN"
+        and sku in i["title"]
+        and wh_code in i["title"]
+        and i.get("product_sku") == sku
+        and i.get("warehouse_code") == wh_code
+        and i.get("product_name")
+        and i.get("warehouse_name")
+        and "sku" not in i["payload"]
+        and "product_name" not in i["payload"]
+        for i in admin_items
+    )
+
+    r_mgr_list = client.get("/api/v1/notifications", headers=mgr_hdr)
+    assert r_mgr_list.status_code == 200
+    assert all(i["event_type"] != "STOCK_IN" for i in r_mgr_list.json()["items"])
+
+    # Drop below threshold → STOCK_OUT (Admin) + LOW_STOCK (Admin + Manager).
+    r_out = client.post(
+        "/api/v1/inventories/stock-out",
+        headers=admin_hdr,
+        json={"warehouse_code": wh_code, "sku": sku, "quantity": "12"},
+    )
+    assert r_out.status_code == 200
+
+    admin_after = client.get(
+        "/api/v1/notifications?unread_only=true",
+        headers=admin_hdr,
+    ).json()["items"]
+    assert any(i["event_type"] == "STOCK_OUT" for i in admin_after)
+    low_admin = next(i for i in admin_after if i["event_type"] == "LOW_STOCK")
+    assert sku in low_admin["title"]
+    assert wh_code in low_admin["title"]
+    assert low_admin["payload"]["target"]["screen"] == "low_stock"
+    assert low_admin["product_id"] == str(product_id)
+    assert low_admin["product_sku"] == sku
+    assert low_admin["product_name"]
+    assert low_admin["warehouse_code"] == wh_code
+    assert low_admin["warehouse_name"]
+    assert "product_id" not in low_admin["payload"]["target"]
+    assert "warehouse_id" not in low_admin["payload"]["target"]
+    assert "product_name" not in low_admin["payload"]
+    assert "warehouse_name" not in low_admin["payload"]
+    assert "sku" not in low_admin["payload"]
+    assert low_admin["payload"]["alert_status"] == "ACTIVE"
+    assert "stock_alert_id" in low_admin["payload"]
+    low_notif_id = low_admin["id"]
+
+    # Operation filter: LOW_STOCK only / STOCK_OUT only.
+    r_filt_low = client.get(
+        "/api/v1/notifications?event_type=LOW_STOCK",
+        headers=admin_hdr,
+    )
+    assert r_filt_low.status_code == 200
+    assert r_filt_low.json()["items"]
+    assert all(i["event_type"] == "LOW_STOCK" for i in r_filt_low.json()["items"])
+    r_filt_out = client.get(
+        "/api/v1/notifications?event_type=STOCK_OUT",
+        headers=admin_hdr,
+    )
+    assert r_filt_out.status_code == 200
+    assert all(i["event_type"] == "STOCK_OUT" for i in r_filt_out.json()["items"])
+    r_filt_active = client.get(
+        "/api/v1/notifications?alert_status=ACTIVE",
+        headers=admin_hdr,
+    )
+    assert r_filt_active.status_code == 200
+    assert all(
+        i["event_type"] == "LOW_STOCK"
+        and (i["payload"].get("alert_status") or "ACTIVE") == "ACTIVE"
+        for i in r_filt_active.json()["items"]
+    )
+
+    mgr_after = client.get("/api/v1/notifications", headers=mgr_hdr).json()["items"]
+    assert any(
+        i["event_type"] == "LOW_STOCK"
+        and (i.get("product_sku") == sku or sku in i["title"])
+        for i in mgr_after
+    )
+    assert all(i["event_type"] != "STOCK_OUT" for i in mgr_after)
+
+    # Still low: another out → STOCK_OUT only, no duplicate LOW_STOCK; qty refreshes on same card.
+    low_before = sum(1 for i in admin_after if i["event_type"] == "LOW_STOCK")
+    r_out2 = client.post(
+        "/api/v1/inventories/stock-out",
+        headers=admin_hdr,
+        json={"warehouse_code": wh_code, "sku": sku, "quantity": "1"},
+    )
+    assert r_out2.status_code == 200
+    admin_again = client.get("/api/v1/notifications", headers=admin_hdr).json()["items"]
+    low_after = sum(1 for i in admin_again if i["event_type"] == "LOW_STOCK")
+    assert low_after == low_before
+    low_refreshed = next(i for i in admin_again if i["id"] == low_notif_id)
+    assert low_refreshed["payload"]["alert_status"] == "ACTIVE"
+    assert Decimal(str(low_refreshed["payload"]["current_stock"])) == Decimal("7")
+
+    # Stock-in above threshold → same LOW_STOCK card flips to RESOLVED (no new low row).
+    r_recover = client.post(
+        "/api/v1/inventories/stock-in",
+        headers=admin_hdr,
+        json={"warehouse_code": wh_code, "sku": sku, "quantity": "20"},
+    )
+    assert r_recover.status_code == 201
+    admin_resolved = client.get("/api/v1/notifications", headers=admin_hdr).json()["items"]
+    low_rows = [i for i in admin_resolved if i["event_type"] == "LOW_STOCK"]
+    assert len(low_rows) == low_before
+    resolved = next(i for i in low_rows if i["id"] == low_notif_id)
+    assert resolved["payload"]["alert_status"] == "RESOLVED"
+    assert resolved["payload"].get("resolved_at")
+    assert "Resolved" in resolved["title"]
+
+    mgr_resolved = client.get("/api/v1/notifications", headers=mgr_hdr).json()["items"]
+    assert any(
+        i["event_type"] == "LOW_STOCK"
+        and i["payload"].get("alert_status") == "RESOLVED"
+        and (i.get("product_sku") == sku or sku in i["title"])
+        for i in mgr_resolved
+    )
+    r_filt_resolved = client.get(
+        "/api/v1/notifications?alert_status=RESOLVED",
+        headers=admin_hdr,
+    )
+    assert r_filt_resolved.status_code == 200
+    assert any(i["id"] == low_notif_id for i in r_filt_resolved.json()["items"])
+
+    # Mark one + read-all.
+    r_read = client.post(
+        f"/api/v1/notifications/{low_notif_id}/read",
+        headers=admin_hdr,
+    )
+    assert r_read.status_code == 200
+    assert r_read.json()["notification"]["is_read"] is True
+
+    r_all = client.post("/api/v1/notifications/read-all", headers=admin_hdr)
+    assert r_all.status_code == 200
+    assert r_all.json()["updated"] >= 0
+
+    # Staff cannot list notifications.
+    assert client.get("/api/v1/notifications", headers=staff_hdr).status_code == 403
