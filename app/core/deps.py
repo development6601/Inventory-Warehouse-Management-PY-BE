@@ -127,5 +127,42 @@ def require_permission(permission_name: str) -> Callable:
     return dependency
 
 
+def require_customer(
+    current: Annotated[CurrentUser, Depends(get_current_user)],
+) -> CurrentUser:
+    """Customer shopping routes: must be an active CUSTOMER role."""
+    if current.role_code != RoleCode.CUSTOMER:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only customer accounts can use this endpoint.",
+        )
+    return current
+
+
+def ensure_permission(current: CurrentUser, permission_name: str) -> None:
+    """Same 403 as require_permission, for routes whose permission depends on role."""
+    if permission_name not in current.permission_names:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                "You do not have enough credentials for this action. "
+                f"Required permission: {permission_name}. "
+                "Ask an Admin if you need access."
+            ),
+        )
+
+
+def require_customer_permission(permission_name: str) -> Callable:
+    """CUSTOMER role + a specific permission (e.g. cart.manage)."""
+
+    def dependency(
+        current: Annotated[CurrentUser, Depends(require_customer)],
+    ) -> CurrentUser:
+        ensure_permission(current, permission_name)
+        return current
+
+    return dependency
+
+
 def get_optional_role_by_code(db: Session, code: str) -> Role | None:
     return db.scalar(select(Role).where(Role.code == code))

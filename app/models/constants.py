@@ -2,12 +2,62 @@ class RoleCode:
     ADMIN = "ADMIN"
     MANAGER = "MANAGER"
     STAFF = "STAFF"
+    CUSTOMER = "CUSTOMER"
 
 
 class RoleName:
     ADMIN = "Admin"
     MANAGER = "Manager"
     STAFF = "Staff"
+    CUSTOMER = "Customer"
+
+
+class OrderStatus:
+    """Customer order lifecycle (business status)."""
+
+    PENDING_PAYMENT = "PENDING_PAYMENT"
+    PAID = "PAID"
+    CANCELLED = "CANCELLED"
+    REFUNDED = "REFUNDED"
+    FULFILLED = "FULFILLED"
+
+    ALL: tuple[str, ...] = (
+        PENDING_PAYMENT,
+        PAID,
+        CANCELLED,
+        REFUNDED,
+        FULFILLED,
+    )
+
+
+class PaymentStatus:
+    """Stripe payment attempt lifecycle (money status)."""
+
+    PENDING = "PENDING"
+    SUCCEEDED = "SUCCEEDED"
+    FAILED = "FAILED"
+    CANCELLED = "CANCELLED"
+    REFUNDED = "REFUNDED"
+
+    ALL: tuple[str, ...] = (
+        PENDING,
+        SUCCEEDED,
+        FAILED,
+        CANCELLED,
+        REFUNDED,
+    )
+
+
+class RefundStatus:
+    PENDING = "PENDING"
+    SUCCEEDED = "SUCCEEDED"
+    FAILED = "FAILED"
+
+    ALL: tuple[str, ...] = (PENDING, SUCCEEDED, FAILED)
+
+
+class PaymentProvider:
+    STRIPE = "stripe"
 
 
 class InventoryTransactionType:

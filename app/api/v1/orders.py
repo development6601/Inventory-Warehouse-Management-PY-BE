@@ -1,0 +1,104 @@
+from __future__ import annotations
+
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import APIRouter, Body, Depends, Query
+from sqlalchemy.orm import Session
+
+from app.core.deps import CurrentUser, get_current_user, require_customer_permission
+from app.database.connection import get_db
+from app.schemas.orders import (
+    OrderCancelRequest,
+    OrderCreateResponse,
+    OrderListResponse,
+    OrderResponse,
+)
+from app.services import order_service
+
+router = APIRouter(prefix="/orders", tags=["Orders"])
+
+
+@router.post(
+    "",
+    response_model=OrderCreateResponse,
+    status_code=201,
+    summary="Create order from cart",
+    description=(
+        "Snapshots the cart into a PENDING_PAYMENT order, creates a PENDING payment "
+        "and a Stripe Checkout Session. Redirect the customer to `checkout_url`. "
+        "Stock is deducted only after the Stripe webhook confirms payment. "
+        "Returns 503 when Stripe is not configured."
+    ),
+)
+def create_order(
+    db: Annotated[Session, Depends(get_db)],
+    current: Annotated[CurrentUser, Depends(require_customer_permission("order.create"))],
+):
+    return order_service.create_order(db, current)
+
+
+@router.get(
+    "",
+    response_model=OrderListResponse,
+    summary="List orders",
+    description=(
+        "Customers see only their own orders. Staff need `order.list_all` to see all."
+    ),
+)
+def list_orders(
+    db: Annotated[Session, Depends(get_db)],
+    current: Annotated[CurrentUser, Depends(get_current_user)],
+    status: Annotated[str | None, Query(max_length=32)] = None,
+    customer_id: Annotated[UUID | None, Query()] = None,
+    warehouse_id: Annotated[UUID | None, Query()] = None,
+    warehouse_code: Annotated[str | None, Query(max_length=30)] = None,
+    q: Annotated[
+        str | None,
+        Query(
+            max_length=64,
+            description="Search order number (and customer name/email for staff).",
+        ),
+    ] = None,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 20,
+):
+    return order_service.list_orders(
+        db,
+        current,
+        status_filter=status,
+        customer_id=customer_id,
+        warehouse_id=warehouse_id,
+        warehouse_code=warehouse_code,
+        q=q,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.get(
+    "/{order_id}",
+    response_model=OrderResponse,
+    summary="Get order",
+)
+def get_order(
+    order_id: UUID,
+    db: Annotated[Session, Depends(get_db)],
+    current: Annotated[CurrentUser, Depends(get_current_user)],
+):
+    return order_service.get_order(db, current, order_id)
+
+
+@router.post(
+    "/{order_id}/cancel",
+    response_model=OrderResponse,
+    summary="Cancel unpaid order",
+    description="Own orders in PENDING_PAYMENT only.",
+)
+def cancel_order(
+    order_id: UUID,
+    db: Annotated[Session, Depends(get_db)],
+    current: Annotated[CurrentUser, Depends(require_customer_permission("order.cancel_own"))],
+    payload: Annotated[OrderCancelRequest | None, Body()] = None,
+):
+    return order_service.cancel_order(db, current, order_id, payload)

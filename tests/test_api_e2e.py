@@ -1959,7 +1959,7 @@ def test_product_csv_import_export(
         "price,image_url,image_url_2,image_url_3\n"
         f"{sku1},Csv Product One,,{cat_name},KG,5,10.50,"
         "https://drive.google.com/file/d/fileOne/view,,\n"
-        f"{sku2},Csv Product Two,desc,{cat_name},UNIT,1,,"
+        f"{sku2},Csv Product Two,desc,{cat_name},UNIT,1,20.00,"
         "https://cdn.example.com/a.png,https://cdn.example.com/b.png,\n"
     )
 
@@ -2044,8 +2044,8 @@ def test_product_csv_import_rejects_bad_row_all_or_nothing(
     csv_body = (
         "sku,name,description,category_name,unit_code,minimum_stock_threshold,"
         "price,image_url,image_url_2,image_url_3\n"
-        f"{good_sku},Good,,{cat_name},KG,5,,https://cdn.example.com/a.png,,\n"
-        f"{bad_sku},Bad,,{cat_name},NOPE,5,,https://cdn.example.com/b.png,,\n"
+        f"{good_sku},Good,,{cat_name},KG,5,10.00,https://cdn.example.com/a.png,,\n"
+        f"{bad_sku},Bad,,{cat_name},NOPE,5,10.00,https://cdn.example.com/b.png,,\n"
     )
 
     r_imp = client.post(
@@ -2066,8 +2066,8 @@ def test_product_csv_import_rejects_bad_row_all_or_nothing(
     dup_csv = (
         "sku,name,description,category_name,unit_code,minimum_stock_threshold,"
         "price,image_url,image_url_2,image_url_3\n"
-        f"DUP-{run_tag},One,,{cat_name},KG,1,,https://cdn.example.com/a.png,,\n"
-        f"DUP-{run_tag},Two,,{cat_name},KG,1,,https://cdn.example.com/b.png,,\n"
+        f"DUP-{run_tag},One,,{cat_name},KG,1,9.00,https://cdn.example.com/a.png,,\n"
+        f"DUP-{run_tag},Two,,{cat_name},KG,1,9.00,https://cdn.example.com/b.png,,\n"
     )
     r_dup = client.post(
         "/api/v1/products/import",

@@ -1,19 +1,27 @@
 from app.database.base import Base
 from app.models.audit_log import AuditLog
+from app.models.cart import Cart, CartItem
 from app.models.category import Category
 from app.models.constants import (
     AlertStatus,
     InventoryTransactionType,
+    OrderStatus,
+    PaymentProvider,
+    PaymentStatus,
+    RefundStatus,
     RoleCode,
     RoleName,
     TransferDirection,
     UnitCode,
 )
+from app.models.customer import Customer
 from app.models.idempotency_key import IdempotencyKey
 from app.models.inventory import Inventory
 from app.models.inventory_transaction import InventoryTransaction
 from app.models.notification import Notification
+from app.models.order import Order, OrderItem
 from app.models.password_reset_token import PasswordResetToken
+from app.models.payment import Payment, PaymentRefund, StripeWebhookEvent
 from app.models.permission import Permission
 from app.models.product import Product
 from app.models.product_image import ProductImage
@@ -30,16 +38,27 @@ __all__ = [
     "AlertStatus",
     "Base",
     "AuditLog",
+    "Cart",
+    "CartItem",
     "Category",
+    "Customer",
     "IdempotencyKey",
     "Inventory",
     "InventoryTransaction",
     "InventoryTransactionType",
     "Notification",
+    "Order",
+    "OrderItem",
+    "OrderStatus",
     "PasswordResetToken",
+    "Payment",
+    "PaymentProvider",
+    "PaymentRefund",
+    "PaymentStatus",
     "Permission",
     "Product",
     "ProductImage",
+    "RefundStatus",
     "RefreshToken",
     "Role",
     "RoleCode",
@@ -48,6 +67,7 @@ __all__ = [
     "StockAlert",
     "StockTransfer",
     "StockTransferItem",
+    "StripeWebhookEvent",
     "TransferDirection",
     "UnitCode",
     "User",

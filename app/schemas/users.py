@@ -96,6 +96,17 @@ class UserStatusRequest(BaseModel):
     is_active: bool
 
 
+class AdminSetPasswordRequest(BaseModel):
+    """Admin support reset — no old password required."""
+
+    new_password: str
+
+    @field_validator("new_password")
+    @classmethod
+    def password_rules(cls, value: str) -> str:
+        return validate_password_value(value)
+
+
 class AdminUpdateUserRequest(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=150)
     phone: str | None = Field(default=None, min_length=7, max_length=20)

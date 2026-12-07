@@ -59,7 +59,8 @@ class ProductCreateRequest(BaseModel):
     )
     unit_code: ProductUnitCode
     minimum_stock_threshold: Decimal = Field(ge=0, max_digits=14, decimal_places=3)
-    price: Decimal | None = Field(default=None, ge=0, max_digits=14, decimal_places=2)
+    # Required selling price in INR rupees (same unit as store/orders).
+    price: Decimal = Field(ge=0, max_digits=14, decimal_places=2)
 
     @field_validator("sku", "name")
     @classmethod
@@ -111,6 +112,7 @@ class ProductUpdateRequest(BaseModel):
         max_digits=14,
         decimal_places=3,
     )
+    # If sent, must be a real price — cannot clear price to null.
     price: Decimal | None = Field(default=None, ge=0, max_digits=14, decimal_places=2)
 
     @field_validator("sku", "name")
@@ -147,6 +149,9 @@ class ProductUpdateRequest(BaseModel):
             raise ValueError("Provide only one of category_id or category_name.")
         if not self.model_fields_set:
             raise ValueError("Provide at least one field to update.")
+        # Price may be omitted on PATCH, but cannot be sent as null to clear it.
+        if "price" in self.model_fields_set and self.price is None:
+            raise ValueError("Price is required and cannot be cleared.")
         return self
 
 
@@ -164,7 +169,7 @@ class ProductResponse(BaseModel):
     unit_code: str
     unit_label: str
     minimum_stock_threshold: Decimal
-    price: Decimal | None
+    price: Decimal
     is_active: bool
     images: list[ProductImageResponse]
     created_by_id: UUID | None
@@ -181,7 +186,7 @@ class ProductListItem(BaseModel):
     unit_code: str
     unit_label: str
     minimum_stock_threshold: Decimal
-    price: Decimal | None
+    price: Decimal
     is_active: bool
     primary_image_url: str | None
     images_count: int

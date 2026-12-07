@@ -84,11 +84,13 @@ async def create_product(
     name: Annotated[str, Form(..., min_length=1, max_length=255)],
     unit_code: Annotated[ProductUnitCode, Form(...)],
     minimum_stock_threshold: Annotated[str, Form(...)],
+    price: Annotated[
+        str, Form(..., description="Required product price in INR rupees.")
+    ],
     images: Annotated[list[UploadFile], File(..., min_length=1)],
     description: Annotated[str | None, Form()] = None,
     category_id: Annotated[str | None, Form()] = None,
     category_name: Annotated[str | None, Form()] = None,
-    price: Annotated[str | None, Form()] = None,
     primary_image_index: Annotated[int, Form(ge=0)] = 0,
 ):
     # 1) Validate text fields (Form values arrive as strings).
@@ -103,7 +105,7 @@ async def create_product(
             minimum_stock_threshold=_parse_decimal(
                 minimum_stock_threshold, field_name="minimum_stock_threshold"
             ),
-            price=_parse_optional_decimal(price, field_name="price"),
+            price=_parse_decimal(price, field_name="price"),
         )
     except ValidationError as exc:
         first = exc.errors()[0] if exc.errors() else {}

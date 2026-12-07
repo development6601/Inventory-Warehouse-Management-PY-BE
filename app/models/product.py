@@ -44,7 +44,7 @@ class Product(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         default=Decimal("0"),
         server_default="0",
     )
-    price: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
+    price: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
     is_active: Mapped[bool] = mapped_column(
         Boolean,
         nullable=False,
@@ -80,7 +80,7 @@ class Product(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             name="ck_products_minimum_stock_threshold",
         ),
         CheckConstraint(
-            "price IS NULL OR price >= 0",
+            "price >= 0",
             name="ck_products_price",
         ),
     )

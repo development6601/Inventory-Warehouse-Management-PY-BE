@@ -8,9 +8,10 @@ from sqlalchemy.orm import Session
 
 from app.core.deps import CurrentUser, get_current_user, require_permission
 from app.database.connection import get_db
-from app.schemas.common import UserPublic
+from app.schemas.common import MessageResponse, UserPublic
 from app.schemas.users import (
     AdminCreateUserRequest,
+    AdminSetPasswordRequest,
     AdminUpdateUserRequest,
     UpdateMeRequest,
     UserListResponse,
@@ -115,6 +116,24 @@ def update_user(
     _: Annotated[CurrentUser, Depends(require_permission("user.update"))],
 ):
     return user_service.admin_update_user(db, user_id, payload)
+
+
+@router.post(
+    "/{user_id}/set-password",
+    response_model=MessageResponse,
+    summary="Admin set password",
+    description=(
+        "Admin only. Sets a new password for Manager, Staff, or Customer accounts. "
+        "Cannot target Admin. Invalidates that user's existing sessions."
+    ),
+)
+def set_password(
+    user_id: UUID,
+    payload: AdminSetPasswordRequest,
+    db: Annotated[Session, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_permission("user.set_password"))],
+):
+    return user_service.admin_set_password(db, user_id, payload)
 
 
 @router.patch(

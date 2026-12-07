@@ -152,7 +152,9 @@ def _build_payload(row: dict[str, str]) -> ProductCreateRequest:
         field_name="minimum_stock_threshold",
         required=True,
     )
-    price = _parse_decimal(row.get("price"), field_name="price", required=False)
+    price = _parse_decimal(row.get("price"), field_name="price", required=True)
+    if price is None:
+        raise ValueError("price is required.")
     return ProductCreateRequest(
         sku=_blank(row.get("sku")) or "",
         name=_blank(row.get("name")) or "",

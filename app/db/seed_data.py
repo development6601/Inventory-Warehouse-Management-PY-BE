@@ -22,6 +22,11 @@ ROLES: list[dict[str, str]] = [
         "name": RoleName.STAFF,
         "description": "Warehouse staff; assigned to one warehouse",
     },
+    {
+        "code": RoleCode.CUSTOMER,
+        "name": RoleName.CUSTOMER,
+        "description": "Shopper; no warehouse assignment; store/cart/order own only",
+    },
 ]
 
 PERMISSIONS: list[dict[str, str]] = [
@@ -54,6 +59,12 @@ PERMISSIONS: list[dict[str, str]] = [
         "module": "user",
         "action": "activate",
         "description": "Activate or deactivate users",
+    },
+    {
+        "name": "user.set_password",
+        "module": "user",
+        "action": "set_password",
+        "description": "Admin set password for non-Admin accounts (support reset)",
     },
     {
         "name": "warehouse.create",
@@ -295,6 +306,98 @@ PERMISSIONS: list[dict[str, str]] = [
         "action": "manage",
         "description": "List catalog and assign/remove permissions on roles",
     },
+    # Stripe / customer shopping (Admin gets all; CUSTOMER map below;
+    # Manager/Staff get customer.* only when Admin assigns them).
+    {
+        "name": "customer.create",
+        "module": "customer",
+        "action": "create",
+        "description": "Create customer accounts",
+    },
+    {
+        "name": "customer.list",
+        "module": "customer",
+        "action": "list",
+        "description": "List customers",
+    },
+    {
+        "name": "customer.view",
+        "module": "customer",
+        "action": "view",
+        "description": "View customer details",
+    },
+    {
+        "name": "customer.update",
+        "module": "customer",
+        "action": "update",
+        "description": "Update customer profile fields",
+    },
+    {
+        "name": "customer.activate",
+        "module": "customer",
+        "action": "activate",
+        "description": "Activate or deactivate customers",
+    },
+    {
+        "name": "store.catalog.view",
+        "module": "store",
+        "action": "catalog_view",
+        "description": "Browse warehouse-scoped store catalog",
+    },
+    {
+        "name": "cart.manage",
+        "module": "cart",
+        "action": "manage",
+        "description": "Manage own shopping cart",
+    },
+    {
+        "name": "order.create",
+        "module": "order",
+        "action": "create",
+        "description": "Create order from own cart",
+    },
+    {
+        "name": "order.view_own",
+        "module": "order",
+        "action": "view_own",
+        "description": "View own orders",
+    },
+    {
+        "name": "order.cancel_own",
+        "module": "order",
+        "action": "cancel_own",
+        "description": "Cancel own unpaid orders",
+    },
+    {
+        "name": "order.list_all",
+        "module": "order",
+        "action": "list_all",
+        "description": "List all customer orders",
+    },
+    {
+        "name": "order.view_any",
+        "module": "order",
+        "action": "view_any",
+        "description": "View any customer order",
+    },
+    {
+        "name": "payment.view_own",
+        "module": "payment",
+        "action": "view_own",
+        "description": "View own payments",
+    },
+    {
+        "name": "payment.view_any",
+        "module": "payment",
+        "action": "view_any",
+        "description": "View any payment",
+    },
+    {
+        "name": "payment.refund",
+        "module": "payment",
+        "action": "refund",
+        "description": "Refund a succeeded payment",
+    },
 ]
 
 # Role code -> permission names
@@ -343,6 +446,14 @@ ROLE_PERMISSION_MAP: dict[str, list[str]] = {
         "inventory.view",
         "transaction.list",
         "transaction.view",
+    ],
+    RoleCode.CUSTOMER: [
+        "store.catalog.view",
+        "cart.manage",
+        "order.create",
+        "order.view_own",
+        "order.cancel_own",
+        "payment.view_own",
     ],
 }
 

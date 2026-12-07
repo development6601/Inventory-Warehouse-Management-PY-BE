@@ -29,6 +29,13 @@ class Settings(BaseSettings):
     cloudinary_api_key: str | None = None
     cloudinary_api_secret: str | None = None
 
+    # Stripe Checkout (customer store). Amounts in DB are INR rupees; ×100 for Stripe.
+    stripe_secret_key: str | None = None
+    stripe_webhook_secret: str | None = None
+    # Frontend pages Stripe redirects to (UX only — webhook is source of truth).
+    stripe_success_url: str | None = None
+    stripe_cancel_url: str | None = None
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
@@ -50,6 +57,22 @@ class Settings(BaseSettings):
             (self.cloudinary_cloud_name or "").strip()
             and (self.cloudinary_api_key or "").strip()
             and (self.cloudinary_api_secret or "").strip()
+        )
+
+    @property
+    def stripe_configured(self) -> bool:
+        """True when POST /orders can create a Stripe Checkout Session."""
+        return bool(
+            (self.stripe_secret_key or "").strip()
+            and (self.stripe_success_url or "").strip()
+            and (self.stripe_cancel_url or "").strip()
+        )
+
+    @property
+    def stripe_webhook_configured(self) -> bool:
+        return bool(
+            (self.stripe_secret_key or "").strip()
+            and (self.stripe_webhook_secret or "").strip()
         )
 
     @property

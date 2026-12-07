@@ -11,8 +11,10 @@ from app.core.deps import CurrentUser
 from app.core.security import hash_password
 from app.models import RefreshToken, Role, User, UserWarehouse, Warehouse
 from app.models.constants import RoleCode
+from app.schemas.common import MessageResponse
 from app.schemas.users import (
     AdminCreateUserRequest,
+    AdminSetPasswordRequest,
     AdminUpdateUserRequest,
     UpdateMeRequest,
     UserListResponse,
@@ -149,11 +151,18 @@ def list_users(
     page: int = 1,
     page_size: int = 20,
 ) -> UserListResponse:
-    filters = []
+    # Shoppers are managed on /customers — never list CUSTOMER on Users.
+    filters = [Role.code != RoleCode.CUSTOMER]
     if is_active is not None:
         filters.append(User.is_active.is_(is_active))
     if role_code is not None and role_code.strip():
-        filters.append(Role.code == role_code.strip().upper())
+        code = role_code.strip().upper()
+        if code == RoleCode.CUSTOMER:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Use the Customers module to manage shoppers.",
+            )
+        filters.append(Role.code == code)
     if warehouse_code is not None and warehouse_code.strip():
         filters.append(
             func.lower(Warehouse.warehouse_code)
@@ -220,6 +229,12 @@ def get_user(db: Session, current: CurrentUser, user_id: UUID):
             detail="User not found.",
         )
 
+    if user.role.code == RoleCode.CUSTOMER and current.id != user_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User not found.",
+        )
+
     if current.is_admin or current.id == user_id:
         return serialize_user(user)
 
@@ -267,6 +282,16 @@ def admin_update_user(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Admin accounts cannot change role or warehouse through this API.",
+        )
+
+    # Shoppers must be edited via /customers (profile only — no role/warehouse).
+    if user.role.code == RoleCode.CUSTOMER:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                "Customer shoppers cannot be updated from Users. "
+                "Use the Customers module to edit details or activate/deactivate."
+            ),
         )
 
     if "name" in data and data["name"] is not None:
@@ -328,6 +353,41 @@ def admin_update_user(
     return serialize_user(updated)
 
 
+def admin_set_password(
+    db: Session,
+    user_id: UUID,
+    payload: AdminSetPasswordRequest,
+) -> MessageResponse:
+    """Admin sets a new password for Manager, Staff, or Customer (not Admin)."""
+    user = _load_user(db, user_id)
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User not found.",
+        )
+    if user.role.code == RoleCode.ADMIN:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Admin passwords cannot be set through this API.",
+        )
+
+    user.password_hash = hash_password(payload.new_password)
+    user.token_version = int(user.token_version or 0) + 1
+    db.add(user)
+    db.execute(
+        update(RefreshToken)
+        .where(
+            RefreshToken.user_id == user.id,
+            RefreshToken.revoked_at.is_(None),
+        )
+        .values(revoked_at=datetime.now(timezone.utc))
+    )
+    db.commit()
+    return MessageResponse(
+        message="Password updated. The user must sign in with the new password."
+    )
+
+
 def set_user_status(
     db: Session,
     current: CurrentUser,
@@ -345,6 +405,14 @@ def set_user_status(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="User not found.",
+        )
+    if user.role.code == RoleCode.CUSTOMER:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                "Customer shoppers cannot be activated from Users. "
+                "Use PATCH /api/v1/customers/{id}/status."
+            ),
         )
 
     user.is_active = is_active

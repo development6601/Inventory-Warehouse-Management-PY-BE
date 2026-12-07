@@ -1,0 +1,308 @@
+"""Customer store: warehouse picker + warehouse-scoped sellable catalog.
+
+Sellable = product.is_active AND price IS NOT NULL AND inventory.current_stock > 0
+for the chosen warehouse. A customer's cart is locked to one warehouse.
+"""
+
+from __future__ import annotations
+
+from decimal import Decimal
+from uuid import UUID
+
+from fastapi import HTTPException, status
+from sqlalchemy import and_, func, or_, select
+from sqlalchemy.orm import Session, joinedload, selectinload
+
+from app.core.deps import CurrentUser
+from app.models import Cart, Inventory, Product, Warehouse
+from app.models.constants import RoleCode, UnitCode
+from app.schemas.store import (
+    StoreProductImage,
+    StoreProductListItem,
+    StoreProductListResponse,
+    StoreProductResponse,
+    StoreWarehouseItem,
+    StoreWarehouseListResponse,
+    StoreWarehouseSelectRequest,
+    StoreWarehouseSelectResponse,
+)
+from app.services import customer_service
+
+SELECT_WAREHOUSE_HINT = (
+    "Select a warehouse first using PUT /api/v1/store/warehouse."
+)
+
+
+def _to_warehouse_item(warehouse: Warehouse) -> StoreWarehouseItem:
+    return StoreWarehouseItem(
+        id=warehouse.id,
+        warehouse_code=warehouse.warehouse_code,
+        name=warehouse.name,
+        location=warehouse.location,
+    )
+
+
+def primary_image_url(product: Product) -> str | None:
+    for image in product.images:
+        if image.is_primary:
+            return image.image_url
+    if product.images:
+        ordered = sorted(product.images, key=lambda item: (item.sort_order, str(item.id)))
+        return ordered[0].image_url
+    return None
+
+
+def _to_list_item(product: Product, inventory: Inventory) -> StoreProductListItem:
+    images = sorted(product.images, key=lambda item: (item.sort_order, str(item.id)))
+    assert product.price is not None
+    return StoreProductListItem(
+        id=product.id,
+        sku=product.sku,
+        name=product.name,
+        category_id=product.category_id,
+        category_name=product.category.name,
+        unit_code=product.unit_code,
+        unit_label=UnitCode.LABELS.get(product.unit_code, product.unit_code),
+        price=product.price,
+        available_qty=inventory.current_stock,
+        primary_image_url=primary_image_url(product),
+        images=[
+            StoreProductImage(
+                id=image.id,
+                image_url=image.image_url,
+                is_primary=image.is_primary,
+                sort_order=image.sort_order,
+            )
+            for image in images
+        ],
+    )
+
+
+def get_active_warehouse(db: Session, warehouse_id: UUID) -> Warehouse:
+    warehouse = db.get(Warehouse, warehouse_id)
+    if warehouse is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Warehouse not found.",
+        )
+    if not warehouse.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Warehouse is inactive. Please choose another warehouse.",
+        )
+    return warehouse
+
+
+def sellable_filters(warehouse_id: UUID) -> list:
+    """SQL conditions for a sellable product × warehouse inventory row."""
+    return [
+        Inventory.warehouse_id == warehouse_id,
+        Product.is_active.is_(True),
+        Product.price.is_not(None),
+        Inventory.current_stock > 0,
+    ]
+
+
+def find_sellable(
+    db: Session,
+    *,
+    product_id: UUID,
+    warehouse_id: UUID,
+) -> tuple[Product, Inventory] | None:
+    """Return (product, inventory) when sellable in that warehouse, else None."""
+    row = db.execute(
+        select(Product, Inventory)
+        .join(
+            Inventory,
+            and_(
+                Inventory.product_id == Product.id,
+                Inventory.warehouse_id == warehouse_id,
+            ),
+        )
+        .where(Product.id == product_id, *sellable_filters(warehouse_id))
+        .options(joinedload(Product.category), selectinload(Product.images))
+    ).unique().first()
+    if row is None:
+        return None
+    return row[0], row[1]
+
+
+def list_warehouses(db: Session) -> StoreWarehouseListResponse:
+    rows = db.scalars(
+        select(Warehouse)
+        .where(Warehouse.is_active.is_(True))
+        .order_by(Warehouse.warehouse_code, Warehouse.name)
+    ).all()
+    return StoreWarehouseListResponse(items=[_to_warehouse_item(w) for w in rows])
+
+
+def select_warehouse(
+    db: Session,
+    current: CurrentUser,
+    payload: StoreWarehouseSelectRequest,
+) -> StoreWarehouseSelectResponse:
+    """Create/update the customer's cart warehouse; changing it clears cart items."""
+    customer = customer_service.get_customer_for_user(db, current.id)
+    warehouse = get_active_warehouse(db, payload.warehouse_id)
+
+    cart = db.scalar(
+        select(Cart).where(Cart.customer_id == customer.id).with_for_update()
+    )
+    cleared = False
+    if cart is None:
+        cart = Cart(customer_id=customer.id, warehouse_id=warehouse.id)
+        db.add(cart)
+        message = "Warehouse selected."
+    elif cart.warehouse_id != warehouse.id:
+        cleared = len(cart.items) > 0
+        cart.items.clear()
+        cart.warehouse_id = warehouse.id
+        db.add(cart)
+        message = (
+            "Warehouse changed. Your cart was cleared because items cannot be "
+            "mixed across warehouses."
+            if cleared
+            else "Warehouse changed."
+        )
+    else:
+        message = "Warehouse already selected."
+    db.commit()
+    db.refresh(cart)
+
+    return StoreWarehouseSelectResponse(
+        cart_id=cart.id,
+        warehouse=_to_warehouse_item(warehouse),
+        cart_cleared=cleared,
+        message=message,
+    )
+
+
+def _resolve_catalog_warehouse(
+    db: Session,
+    current: CurrentUser,
+    warehouse_id: UUID | None,
+) -> Warehouse:
+    cart_warehouse_id: UUID | None = None
+    if current.role_code == RoleCode.CUSTOMER:
+        customer = customer_service.get_customer_for_user(db, current.id)
+        cart = db.scalar(select(Cart).where(Cart.customer_id == customer.id))
+        if cart is not None:
+            cart_warehouse_id = cart.warehouse_id
+
+    if warehouse_id is None:
+        if cart_warehouse_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"warehouse_id is required. {SELECT_WAREHOUSE_HINT}",
+            )
+        warehouse_id = cart_warehouse_id
+    elif cart_warehouse_id is not None and warehouse_id != cart_warehouse_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                "Your cart is locked to a different warehouse. "
+                "Change it with PUT /api/v1/store/warehouse first."
+            ),
+        )
+    return get_active_warehouse(db, warehouse_id)
+
+
+def list_products(
+    db: Session,
+    current: CurrentUser,
+    *,
+    warehouse_id: UUID | None = None,
+    q: str | None = None,
+    category_id: UUID | None = None,
+    page: int = 1,
+    page_size: int = 20,
+) -> StoreProductListResponse:
+    warehouse = _resolve_catalog_warehouse(db, current, warehouse_id)
+
+    filters = sellable_filters(warehouse.id)
+    if q:
+        pattern = f"%{q.strip()}%"
+        filters.append(or_(Product.sku.ilike(pattern), Product.name.ilike(pattern)))
+    if category_id is not None:
+        filters.append(Product.category_id == category_id)
+
+    join_on = and_(
+        Inventory.product_id == Product.id,
+        Inventory.warehouse_id == warehouse.id,
+    )
+    total = (
+        db.scalar(
+            select(func.count())
+            .select_from(Product)
+            .join(Inventory, join_on)
+            .where(*filters)
+        )
+        or 0
+    )
+
+    page = max(page, 1)
+    page_size = min(max(page_size, 1), 100)
+    rows = (
+        db.execute(
+            select(Product, Inventory)
+            .join(Inventory, join_on)
+            .where(*filters)
+            .options(joinedload(Product.category), selectinload(Product.images))
+            .order_by(Product.name, Product.sku)
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+        .unique()
+        .all()
+    )
+    return StoreProductListResponse(
+        warehouse_id=warehouse.id,
+        warehouse_code=warehouse.warehouse_code,
+        warehouse_name=warehouse.name,
+        items=[_to_list_item(product, inv) for product, inv in rows],
+        total=total,
+        page=page,
+        page_size=page_size,
+    )
+
+
+def get_product(
+    db: Session,
+    current: CurrentUser,
+    product_id: UUID,
+    *,
+    warehouse_id: UUID | None = None,
+) -> StoreProductResponse:
+    warehouse = _resolve_catalog_warehouse(db, current, warehouse_id)
+    found = find_sellable(db, product_id=product_id, warehouse_id=warehouse.id)
+    if found is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Product is not available in this warehouse.",
+        )
+    product, inventory = found
+    base = _to_list_item(product, inventory)
+    return StoreProductResponse(
+        **base.model_dump(),
+        description=product.description,
+        warehouse_id=warehouse.id,
+        warehouse_code=warehouse.warehouse_code,
+        warehouse_name=warehouse.name,
+    )
+
+
+def available_qty_map(
+    db: Session,
+    *,
+    warehouse_id: UUID,
+    product_ids: list[UUID],
+) -> dict[UUID, Decimal]:
+    if not product_ids:
+        return {}
+    rows = db.execute(
+        select(Inventory.product_id, Inventory.current_stock).where(
+            Inventory.warehouse_id == warehouse_id,
+            Inventory.product_id.in_(product_ids),
+        )
+    ).all()
+    return {product_id: stock for product_id, stock in rows}
