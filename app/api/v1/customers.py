@@ -76,7 +76,7 @@ def get_me(
             detail="Only customer accounts can use this endpoint.",
         )
     customer = customer_service.get_customer_for_user(db, current.id)
-    return customer_service.serialize_customer(customer)
+    return customer_service.serialize_customer(customer, include_stripe_ids=False)
 
 
 @router.patch(

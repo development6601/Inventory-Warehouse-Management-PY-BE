@@ -148,6 +148,9 @@ def serialize_cart(db: Session, cart: Cart) -> CartResponse:
 
 
 def get_cart(db: Session, current: CurrentUser) -> CartResponse:
+    from app.services.order_service import lazy_expire_unpaid_orders
+
+    lazy_expire_unpaid_orders(db)
     customer = customer_service.get_customer_for_user(db, current.id)
     return serialize_cart(db, _load_cart(db, customer))
 
@@ -165,6 +168,9 @@ def add_item(
     current: CurrentUser,
     payload: CartItemAddRequest,
 ) -> CartResponse:
+    from app.services.order_service import lazy_expire_unpaid_orders
+
+    lazy_expire_unpaid_orders(db)
     customer = customer_service.get_customer_for_user(db, current.id)
     cart = lock_cart(db, customer)
     _assert_cart_warehouse_active(cart)
@@ -207,6 +213,9 @@ def update_item(
     product_id: UUID,
     payload: CartItemUpdateRequest,
 ) -> CartResponse:
+    from app.services.order_service import lazy_expire_unpaid_orders
+
+    lazy_expire_unpaid_orders(db)
     customer = customer_service.get_customer_for_user(db, current.id)
     cart = lock_cart(db, customer)
     _assert_cart_warehouse_active(cart)

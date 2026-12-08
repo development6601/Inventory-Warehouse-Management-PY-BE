@@ -1,8 +1,7 @@
 """Internal stock deduction for paid customer orders (webhook path).
 
-Mirrors inventory_service.stock_out (row lock, never below zero, OUT history row,
-low-stock alert + notifications) but is NOT tied to a staff CurrentUser, so it
-does not require the inventory.stock_out permission. The caller owns the commit.
+Paid orders with ACTIVE holds: consume_holds_for_order reduces reserved + on_hand;
+this module writes OUT history, alerts, and notifications (no second stock cut).
 """
 
 from __future__ import annotations
@@ -17,7 +16,7 @@ from app.models.constants import (
     InventoryTransactionType,
     NotificationEventType,
 )
-from app.services import notification_service
+from app.services import hold_service, notification_service
 from app.services.inventory_service import (
     _gen_reference,
     _lock_inventory,
@@ -31,12 +30,10 @@ def deduct_stock_for_paid_order(
     order: Order,
     customer: Customer,
 ) -> tuple[list[Notification], list[Notification]]:
-    """Deduct every order line from order.warehouse_id, all-or-nothing.
+    """Consume soft holds then record OUT history per line.
 
     Returns (created_notifications, updated_notifications) to emit after commit.
-    If any line is short, nothing is deducted: the order stays PAID with
-    stock_deducted=False and stock_deduct_error set for staff follow-up.
-    Safe to call twice (no-op once stock_deducted is True). The caller must hold
+    Safe to call twice (no-op once stock_deducted is True). Caller must hold
     the order row lock and commit.
     """
     created: list[Notification] = []
@@ -47,38 +44,33 @@ def deduct_stock_for_paid_order(
     warehouse = order.warehouse
     items = sorted(order.items, key=lambda item: str(item.product_id))
 
-    # Lock all inventory rows in a stable order (avoids deadlocks) and verify first.
-    locked = {}
-    shortages: list[str] = []
-    for item in items:
-        inv = _lock_inventory(
-            db,
-            product_id=item.product_id,
-            warehouse_id=order.warehouse_id,
-        )
-        available = inv.current_stock if inv is not None else Decimal("0")
-        if inv is None or available < item.qty:
-            shortages.append(f"{item.sku}: available {available}, needed {item.qty}")
-        else:
-            locked[item.product_id] = inv
-
-    if shortages:
+    if not hold_service.consume_holds_for_order(db, order):
         order.stock_deducted = False
         order.stock_deduct_error = (
-            "Payment succeeded but stock was insufficient to fulfil the order "
-            f"({warehouse.warehouse_code}): " + "; ".join(shortages)
+            "Payment succeeded but stock holds were not active "
+            f"({warehouse.warehouse_code}). Manual review required."
         )
         db.add(order)
         return created, updated
 
     reference = _gen_reference("OUT")
     for item in items:
-        inv = locked[item.product_id]
+        inv = _lock_inventory(
+            db,
+            product_id=item.product_id,
+            warehouse_id=order.warehouse_id,
+        )
+        if inv is None:
+            order.stock_deducted = False
+            order.stock_deduct_error = (
+                f"Payment succeeded but inventory missing for {item.sku}."
+            )
+            db.add(order)
+            return created, updated
+
         product = item.product
-        before = inv.current_stock
-        after = before - item.qty
-        inv.current_stock = after
-        db.add(inv)
+        after = inv.current_stock
+        before = after + item.qty
 
         _write_transaction(
             db,

@@ -32,6 +32,8 @@ class PaymentResponse(BaseModel):
     failure_code: str | None = None
     failure_message: str | None = None
     paid_at: datetime | None = None
+    needs_refund: bool = False
+    refund_status: str = "NONE"
     refunded_amount: Decimal
     refundable_amount: Decimal
     refunds: list[PaymentRefundResponse]

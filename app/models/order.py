@@ -10,10 +10,12 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Integer,
     Numeric,
     String,
     Text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.types import Uuid
 
@@ -63,10 +65,27 @@ class Order(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         server_default="false",
     )
     stock_deduct_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    hold_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        index=True,
+    )
+    hold_status: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default="NONE",
+        server_default="NONE",
+    )
+    cart_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    cart_snapshot: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
 
     customer: Mapped[Customer] = relationship(foreign_keys=[customer_id])
     warehouse: Mapped[Warehouse] = relationship(foreign_keys=[warehouse_id])
     items: Mapped[list[OrderItem]] = relationship(
+        back_populates="order",
+        cascade="all, delete-orphan",
+    )
+    hold_lines: Mapped[list[OrderHoldLine]] = relationship(
         back_populates="order",
         cascade="all, delete-orphan",
     )
@@ -112,3 +131,51 @@ class OrderItem(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
     def __repr__(self) -> str:
         return f"<OrderItem order_id={self.order_id!s} sku={self.sku!r}>"
+
+
+class OrderHoldLine(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Soft stock reservation line for an unpaid order."""
+
+    __tablename__ = "order_hold_lines"
+
+    order_id: Mapped[UUID] = mapped_column(
+        Uuid,
+        ForeignKey("orders.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    inventory_id: Mapped[UUID] = mapped_column(
+        Uuid,
+        ForeignKey("inventories.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    warehouse_id: Mapped[UUID] = mapped_column(
+        Uuid,
+        ForeignKey("warehouses.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    product_id: Mapped[UUID] = mapped_column(
+        Uuid,
+        ForeignKey("products.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    qty: Mapped[Decimal] = mapped_column(Numeric(14, 3), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    released_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    consumed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    order: Mapped[Order] = relationship(back_populates="hold_lines")
+
+    __table_args__ = (
+        CheckConstraint("qty > 0", name="ck_order_hold_lines_qty_positive"),
+    )
+
+    def __repr__(self) -> str:
+        return f"<OrderHoldLine order_id={self.order_id!s} status={self.status!r}>"

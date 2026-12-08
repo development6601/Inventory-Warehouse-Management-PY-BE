@@ -1,7 +1,7 @@
 """Payments: read access, Stripe webhook processing (source of truth), refunds.
 
-Webhook success path (one transaction, rows locked order → payment):
-Payment SUCCEEDED, Order PAID, stock OUT from order.warehouse_id, cart cleared.
+Webhook success path (lease txn + apply txn, rows locked order → payment):
+Payment SUCCEEDED, Order PAID, consume holds + stock OUT history; cart already detached at checkout.
 Idempotency is server-side: unique stripe_event_id, and at most one SUCCEEDED
 payment per order (DB partial unique index + checks here).
 """
@@ -9,10 +9,10 @@ payment per order (DB partial unique index + checks here).
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import HTTPException, status
 from sqlalchemy import select
@@ -21,16 +21,17 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.core.deps import CurrentUser, ensure_permission
 from app.models import (
-    Cart,
     Customer,
     Notification,
     Order,
+    OrderItem,
     Payment,
     PaymentRefund,
     StripeWebhookEvent,
 )
 from app.models.constants import (
     OrderStatus,
+    PaymentRefundNeedStatus,
     PaymentStatus,
     RefundStatus,
     RoleCode,
@@ -48,6 +49,8 @@ from app.services import customer_service, order_fulfillment_service, stripe_ser
 logger = logging.getLogger(__name__)
 
 _ACTIVE_REFUND_STATUSES = (RefundStatus.PENDING, RefundStatus.SUCCEEDED)
+_WEBHOOK_LEASE = timedelta(minutes=2)
+_WEBHOOK_IN_FLIGHT_DETAIL = "Stripe webhook event is already being processed."
 
 
 # --------------------------------------------------------------------------- #
@@ -74,7 +77,11 @@ def _to_refund_response(refund: PaymentRefund) -> PaymentRefundResponse:
     )
 
 
-def serialize_payment(payment: Payment) -> PaymentResponse:
+def serialize_payment(
+    payment: Payment,
+    *,
+    include_stripe_ids: bool = True,
+) -> PaymentResponse:
     refunded = _active_refunded_total(payment)
     refundable = (
         payment.amount - refunded
@@ -91,12 +98,18 @@ def serialize_payment(payment: Payment) -> PaymentResponse:
         amount=payment.amount,
         currency=payment.currency,
         provider=payment.provider,
-        stripe_checkout_session_id=payment.stripe_checkout_session_id,
-        stripe_payment_intent_id=payment.stripe_payment_intent_id,
-        stripe_charge_id=payment.stripe_charge_id,
+        stripe_checkout_session_id=(
+            payment.stripe_checkout_session_id if include_stripe_ids else None
+        ),
+        stripe_payment_intent_id=(
+            payment.stripe_payment_intent_id if include_stripe_ids else None
+        ),
+        stripe_charge_id=payment.stripe_charge_id if include_stripe_ids else None,
         failure_code=payment.failure_code,
         failure_message=payment.failure_message,
         paid_at=payment.paid_at,
+        needs_refund=bool(payment.needs_refund),
+        refund_status=payment.refund_status or PaymentRefundNeedStatus.NONE,
         refunded_amount=refunded,
         refundable_amount=refundable,
         refunds=[_to_refund_response(r) for r in refunds],
@@ -138,7 +151,7 @@ def get_payment(db: Session, current: CurrentUser, payment_id: UUID) -> PaymentR
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Payment not found.",
         )
-    return serialize_payment(payment)
+    return serialize_payment(payment, include_stripe_ids=customer is None)
 
 
 def get_order_payment(db: Session, current: CurrentUser, order_id: UUID) -> PaymentResponse:
@@ -164,7 +177,10 @@ def get_order_payment(db: Session, current: CurrentUser, order_id: UUID) -> Paym
     paid = [
         p for p in payments if p.status in (PaymentStatus.SUCCEEDED, PaymentStatus.REFUNDED)
     ]
-    return serialize_payment((paid or payments)[0])
+    return serialize_payment(
+        (paid or payments)[0],
+        include_stripe_ids=customer is None,
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -212,12 +228,26 @@ def _find_payment(
 
 
 def _lock_order_and_payment(db: Session, payment: Payment) -> tuple[Order, Payment]:
-    """Always lock order first, then payment (same order as cancel/refund)."""
+    """Always lock order first, then payment (same order as cancel/refund).
+
+    Lock the order row alone (no outer-join options) — Postgres rejects
+    FOR UPDATE on the nullable side of an OUTER JOIN.
+    """
     order = db.scalar(
         select(Order)
         .where(Order.id == payment.order_id)
-        .options(selectinload(Order.items))
         .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    assert order is not None
+    # Eager-load relations after the row lock (no FOR UPDATE on joins).
+    order = db.scalar(
+        select(Order)
+        .where(Order.id == order.id)
+        .options(
+            joinedload(Order.warehouse),
+            selectinload(Order.items).joinedload(OrderItem.product),
+        )
         .execution_options(populate_existing=True)
     )
     assert order is not None
@@ -231,19 +261,40 @@ def _lock_order_and_payment(db: Session, payment: Payment) -> tuple[Order, Payme
     return order, locked
 
 
-def _clear_customer_cart(db: Session, order: Order) -> None:
-    cart = db.scalar(
-        select(Cart).where(Cart.customer_id == order.customer_id).with_for_update()
-    )
-    if cart is not None and cart.warehouse_id == order.warehouse_id:
-        cart.items.clear()
-        db.add(cart)
+def _payment_binding_ok(
+    payment: Payment,
+    order: Order,
+    *,
+    session_id: str | None,
+    intent_id: str | None,
+    metadata: dict[str, Any],
+) -> bool:
+    meta_order = metadata.get("order_id")
+    meta_payment = metadata.get("payment_id")
+    if meta_order and str(order.id) != str(meta_order):
+        return False
+    if meta_payment and str(payment.id) != str(meta_payment):
+        return False
+    if (
+        session_id
+        and payment.stripe_checkout_session_id
+        and session_id != payment.stripe_checkout_session_id
+    ):
+        return False
+    if (
+        intent_id
+        and payment.stripe_payment_intent_id
+        and intent_id != payment.stripe_payment_intent_id
+    ):
+        return False
+    return True
 
 
 def _apply_payment_success(
     db: Session,
     payment_hint: Payment,
     *,
+    metadata: dict[str, Any],
     session_id: str | None,
     intent_id: str | None,
     charge_id: str | None,
@@ -264,6 +315,24 @@ def _apply_payment_success(
 
     # Already handled (the other event type, or a replay): idempotent no-op.
     if payment.status in (PaymentStatus.SUCCEEDED, PaymentStatus.REFUNDED):
+        db.add(payment)
+        return created, updated
+
+    if not _payment_binding_ok(
+        payment,
+        order,
+        session_id=session_id,
+        intent_id=intent_id,
+        metadata=metadata,
+    ):
+        logger.error(
+            "Stripe event metadata/session mismatch for payment %s on order %s",
+            payment.id,
+            order.order_number,
+        )
+        payment.failure_message = (
+            "Webhook could not be matched to this payment. Needs manual review."
+        )
         db.add(payment)
         return created, updated
 
@@ -295,9 +364,15 @@ def _apply_payment_success(
             Payment.id != payment.id,
         )
     )
+    paid_at = _now()
+
     if other_succeeded is not None:
         logger.error("Duplicate successful payment for order %s", order.order_number)
-        payment.failure_code = "duplicate_payment"
+        payment.status = PaymentStatus.SUCCEEDED
+        payment.paid_at = paid_at
+        payment.needs_refund = True
+        payment.refund_status = PaymentRefundNeedStatus.PENDING
+        payment.failure_code = None
         payment.failure_message = (
             "Order already has a succeeded payment. This charge needs a refund."
         )
@@ -305,22 +380,20 @@ def _apply_payment_success(
         return created, updated
 
     payment.status = PaymentStatus.SUCCEEDED
-    payment.paid_at = _now()
+    payment.paid_at = paid_at
     payment.failure_code = None
     payment.failure_message = None
     db.add(payment)
 
     if order.status == OrderStatus.CANCELLED:
-        # Customer paid after cancelling: keep the money recorded, do not fulfil.
-        payment.failure_code = "paid_after_cancel"
-        payment.failure_message = (
-            "Payment received after the order was cancelled. Refund required."
-        )
+        payment.needs_refund = True
+        payment.refund_status = PaymentRefundNeedStatus.PENDING
+        db.add(payment)
         return created, updated
 
     if order.status == OrderStatus.PENDING_PAYMENT:
         order.status = OrderStatus.PAID
-        order.paid_at = payment.paid_at
+        order.paid_at = paid_at
         db.add(order)
         db.flush()
 
@@ -332,7 +405,6 @@ def _apply_payment_success(
             order,
             customer,
         )
-        _clear_customer_cart(db, order)
     return created, updated
 
 
@@ -398,6 +470,7 @@ def _dispatch_event(
         created, updated = _apply_payment_success(
             db,
             payment,
+            metadata=metadata,
             session_id=session_id,
             intent_id=intent_id,
             charge_id=None,
@@ -431,6 +504,7 @@ def _dispatch_event(
         created, updated = _apply_payment_success(
             db,
             payment,
+            metadata=metadata,
             session_id=None,
             intent_id=intent_id,
             charge_id=_as_id(obj.get("latest_charge")),
@@ -438,6 +512,24 @@ def _dispatch_event(
             currency=obj.get("currency"),
         )
         return "Payment processed.", created, updated
+
+    if event_type == "checkout.session.expired":
+        session_id = _as_id(obj.get("id"))
+        payment = _find_payment(
+            db,
+            session_id=session_id,
+            intent_id=_as_id(obj.get("payment_intent")),
+            metadata=metadata,
+        )
+        if payment is None:
+            return "No matching payment for expired session; ignored.", [], []
+        if payment.status == PaymentStatus.PENDING:
+            payment.status = PaymentStatus.CANCELLED
+            payment.failure_code = "checkout_session_expired"
+            payment.failure_message = "Checkout session expired before payment."
+            db.add(payment)
+            return "Expired checkout session; payment attempt cancelled.", [], []
+        return "Expired session ignored; payment already finalized.", [], []
 
     return "Event type ignored.", [], []
 
@@ -453,11 +545,17 @@ def _payload_summary(event: dict[str, Any], obj: dict[str, Any]) -> dict[str, An
     }
 
 
+def _webhook_lease_in_flight(row: StripeWebhookEvent, now: datetime) -> bool:
+    if row.processed_at is not None or row.processing_started_at is None:
+        return False
+    return now - row.processing_started_at < _WEBHOOK_LEASE
+
+
 def process_stripe_event(db: Session, event: dict[str, Any]) -> StripeWebhookResponse:
     """Handle a signature-verified Stripe event exactly once (replay-safe).
 
-    Flow: claim stripe_event_id in stripe_webhook_events → update payment/order
-    → deduct stock → clear cart → mark event processed_at. Replays short-circuit.
+    Txn 1: claim processing lease (processing_started_at + lease_owner).
+    Txn 2: apply payment/order/hold effects and set processed_at.
     """
     event_id = event.get("id")
     event_type = event.get("type") or ""
@@ -467,8 +565,9 @@ def process_stripe_event(db: Session, event: dict[str, Any]) -> StripeWebhookRes
             detail="Invalid webhook payload.",
         )
     obj = (event.get("data") or {}).get("object") or {}
+    lease_token = str(uuid4())
+    now = _now()
 
-    # Idempotency gate: same evt_... twice must not charge/stock-out twice.
     row = db.scalar(
         select(StripeWebhookEvent).where(StripeWebhookEvent.stripe_event_id == event_id)
     )
@@ -479,39 +578,100 @@ def process_stripe_event(db: Session, event: dict[str, Any]) -> StripeWebhookRes
             message="Event already processed.",
         )
 
+    if row is not None and _webhook_lease_in_flight(row, now):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=_WEBHOOK_IN_FLIGHT_DETAIL,
+        )
+
     if row is None:
         row = StripeWebhookEvent(
             stripe_event_id=event_id,
             event_type=event_type,
             payload_summary=_payload_summary(event, obj),
+            processing_started_at=now,
+            lease_owner=lease_token,
         )
         db.add(row)
-        try:
-            db.commit()
-        except IntegrityError:
-            # Concurrent delivery of the same event is already being handled.
-            db.rollback()
-            return StripeWebhookResponse(
-                duplicate=True,
-                event_type=event_type,
-                message="Event already received.",
-            )
+    else:
+        row.event_type = event_type
+        row.payload_summary = _payload_summary(event, obj)
+        row.processing_started_at = now
+        row.lease_owner = lease_token
+        row.last_error = None
+        db.add(row)
 
     try:
-        message, created, updated = _dispatch_event(db, event_type, obj)
+        db.commit()
+    except IntegrityError:
+        db.rollback()
         row = db.scalar(
             select(StripeWebhookEvent).where(
                 StripeWebhookEvent.stripe_event_id == event_id
             )
         )
-        assert row is not None
+        if row is not None and row.processed_at is not None:
+            return StripeWebhookResponse(
+                duplicate=True,
+                event_type=event_type,
+                message="Event already processed.",
+            )
+        if row is not None and _webhook_lease_in_flight(row, now):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=_WEBHOOK_IN_FLIGHT_DETAIL,
+            ) from None
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=_WEBHOOK_IN_FLIGHT_DETAIL,
+        ) from None
+
+    created: list[Notification] = []
+    updated: list[Notification] = []
+    message = "Event type ignored."
+
+    try:
+        row = db.scalar(
+            select(StripeWebhookEvent)
+            .where(StripeWebhookEvent.stripe_event_id == event_id)
+            .with_for_update()
+        )
+        if row is None or row.lease_owner != lease_token:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=_WEBHOOK_IN_FLIGHT_DETAIL,
+            )
+        if row.processed_at is not None:
+            return StripeWebhookResponse(
+                duplicate=True,
+                event_type=event_type,
+                message="Event already processed.",
+            )
+
+        message, created, updated = _dispatch_event(db, event_type, obj)
         row.processed_at = _now()
+        row.lease_owner = None
         db.add(row)
         db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
     except Exception:
-        # Event row stays unprocessed so Stripe's retry reprocesses it.
         db.rollback()
         logger.exception("Stripe webhook %s (%s) failed", event_id, event_type)
+        fail_row = db.scalar(
+            select(StripeWebhookEvent).where(
+                StripeWebhookEvent.stripe_event_id == event_id
+            )
+        )
+        if fail_row is not None and fail_row.lease_owner == lease_token:
+            fail_row.last_error = "processing_failed"
+            fail_row.lease_owner = None
+            db.add(fail_row)
+            try:
+                db.commit()
+            except Exception:
+                db.rollback()
         raise
 
     emit_notifications_after_commit(created)
@@ -621,12 +781,22 @@ def refund_payment(
 
     if already + amount >= payment.amount:
         payment.status = PaymentStatus.REFUNDED
+        if payment.needs_refund:
+            payment.needs_refund = False
+            payment.refund_status = PaymentRefundNeedStatus.SUCCEEDED
         db.add(payment)
         # A cancelled order keeps its CANCELLED business status.
         if order.status != OrderStatus.CANCELLED:
             order.status = OrderStatus.REFUNDED
         order.refund_reason = payload.reason
         db.add(order)
+    elif payment.needs_refund and refund.status == RefundStatus.SUCCEEDED:
+        # Partial progress toward a needs_refund case — keep PENDING until full.
+        payment.refund_status = PaymentRefundNeedStatus.PENDING
+        db.add(payment)
+    if refund.status == RefundStatus.FAILED and payment.needs_refund:
+        payment.refund_status = PaymentRefundNeedStatus.FAILED
+        db.add(payment)
     db.commit()
 
     loaded = _load_payment(db, payment.id)

@@ -1,7 +1,8 @@
-"""Customer orders: snapshot the cart, create a Stripe Checkout Session, cancel unpaid."""
+"""Customer orders: cart snapshot, soft holds, Stripe Checkout, cancel / retry / TTL."""
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timezone
 from decimal import Decimal
 from uuid import UUID, uuid4
@@ -11,8 +12,9 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.core.deps import CurrentUser, ensure_permission
-from app.models import Customer, Order, OrderItem, Payment, User, Warehouse
+from app.models import Cart, Customer, Inventory, Order, OrderItem, Payment, User, Warehouse
 from app.models.constants import (
+    HoldStatus,
     OrderStatus,
     PaymentProvider,
     PaymentStatus,
@@ -28,9 +30,21 @@ from app.schemas.orders import (
     OrderPaymentSummary,
     OrderResponse,
 )
-from app.services import cart_service, customer_service, store_service, stripe_service
+from app.services import (
+    cart_service,
+    customer_service,
+    hold_service,
+    store_service,
+    stripe_service,
+)
 
 CURRENCY = "INR"
+STRIPE_CHECKOUT_RETRY_DETAIL = (
+    "Your order was saved but checkout could not be started. "
+    "Call POST /api/v1/orders/{order_id}/pay to try again."
+)
+
+logger = logging.getLogger(__name__)
 
 
 def _gen_order_number(db: Session) -> str:
@@ -48,9 +62,92 @@ def _gen_order_number(db: Session) -> str:
 def _order_load_options():
     return (
         joinedload(Order.warehouse),
-        joinedload(Order.customer),
-        selectinload(Order.items),
+        joinedload(Order.customer).joinedload(Customer.user),
+        selectinload(Order.items).joinedload(OrderItem.product),
     )
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _snapshot_qty_key(qty: Decimal) -> str:
+    return format(qty.normalize(), "f")
+
+
+def _cart_snapshot_from_cart(cart: Cart) -> list[dict]:
+    lines = [
+        {"product_id": str(item.product_id), "qty": _snapshot_qty_key(item.qty)}
+        for item in cart.items
+    ]
+    return sorted(lines, key=lambda row: row["product_id"])
+
+
+def _normalize_stored_snapshot(raw: list | dict | None) -> list[dict]:
+    if raw is None:
+        return []
+    lines = raw.get("lines", []) if isinstance(raw, dict) else list(raw)
+    return sorted(
+        [
+            {"product_id": str(row["product_id"]), "qty": str(row["qty"])}
+            for row in lines
+        ],
+        key=lambda row: row["product_id"],
+    )
+
+
+def _snapshots_equal(stored: list | dict | None, live: list[dict]) -> bool:
+    return _normalize_stored_snapshot(stored) == _normalize_stored_snapshot(live)
+
+
+def _detach_snapshot_lines(db: Session, cart: Cart, snapshot: list[dict]) -> None:
+    product_ids = {UUID(row["product_id"]) for row in snapshot}
+    for item in list(cart.items):
+        if item.product_id in product_ids:
+            db.delete(item)
+
+
+def _find_active_unpaid_order(
+    db: Session,
+    *,
+    customer_id: UUID,
+    warehouse_id: UUID,
+) -> Order | None:
+    now = _now()
+    return db.scalar(
+        select(Order)
+        .where(
+            Order.customer_id == customer_id,
+            Order.warehouse_id == warehouse_id,
+            Order.status == OrderStatus.PENDING_PAYMENT,
+            Order.hold_status == HoldStatus.ACTIVE,
+            Order.hold_expires_at.isnot(None),
+            Order.hold_expires_at > now,
+        )
+        .with_for_update()
+    )
+
+
+def _latest_pending_payment(db: Session, order_id: UUID) -> Payment | None:
+    return db.scalar(
+        select(Payment)
+        .where(
+            Payment.order_id == order_id,
+            Payment.status == PaymentStatus.PENDING,
+        )
+        .order_by(Payment.created_at.desc())
+        .limit(1)
+    )
+
+
+def _order_has_succeeded_payment(db: Session, order_id: UUID) -> bool:
+    found = db.scalar(
+        select(Payment.id).where(
+            Payment.order_id == order_id,
+            Payment.status == PaymentStatus.SUCCEEDED,
+        )
+    )
+    return found is not None
 
 
 def _latest_payment(db: Session, order_id: UUID) -> Payment | None:
@@ -145,24 +242,82 @@ def _build_stripe_line_items(order_items: list[OrderItem], unit_codes: dict[UUID
     return lines
 
 
-def create_order(db: Session, current: CurrentUser) -> OrderCreateResponse:
-    """Cart → PENDING_PAYMENT order + PENDING payment + Stripe Checkout Session."""
-    stripe_service.ensure_configured()
-    customer = customer_service.get_customer_for_user(db, current.id)
+def _unit_codes_from_order(order: Order) -> dict[UUID, str]:
+    codes: dict[UUID, str] = {}
+    for item in order.items:
+        if item.product is not None:
+            codes[item.product_id] = item.product.unit_code
+    return codes
 
-    cart_service.lock_cart(db, customer)
-    cart = cart_service.load_cart_for_customer(db, customer)
-    if not cart.items:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Your cart is empty. Add items before placing an order.",
-        )
-    if not cart.warehouse.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Warehouse is inactive. Please choose another warehouse.",
-        )
 
+def _stripe_checkout_retry_http(order_id: UUID) -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail=STRIPE_CHECKOUT_RETRY_DETAIL.replace("{order_id}", str(order_id)),
+    )
+
+
+def _ensure_checkout_session(
+    db: Session,
+    order: Order,
+    payment: Payment,
+    customer: Customer,
+    *,
+    unit_codes: dict[UUID, str] | None = None,
+) -> str:
+    """Create or reuse an open Stripe Checkout Session; commit session_id on payment."""
+    if payment.stripe_checkout_session_id:
+        try:
+            session = stripe_service.retrieve_checkout_session(
+                payment.stripe_checkout_session_id
+            )
+            if stripe_service.checkout_session_is_open(session):
+                url = stripe_service._stripe_value(session, "url")
+                if url:
+                    return str(url)
+        except HTTPException:
+            pass
+
+    if not customer.stripe_customer_id:
+        customer.stripe_customer_id = stripe_service.create_customer(
+            email=customer.user.email,
+            name=customer.name,
+            phone=customer.phone,
+            customer_id=str(customer.id),
+        )
+        db.add(customer)
+        db.flush()
+
+    codes = unit_codes or _unit_codes_from_order(order)
+    metadata = {
+        "order_id": str(order.id),
+        "payment_id": str(payment.id),
+        "order_number": order.order_number,
+    }
+    line_items = _build_stripe_line_items(list(order.items), codes)
+    # Include a short nonce so a previous failed/partial attempt (same payment id,
+    # different success/cancel URLs) does not trip Stripe idempotency reuse rules.
+    idem_key = f"checkout-{payment.id}-{uuid4().hex[:10]}"
+    session_id, checkout_url = stripe_service.create_checkout_session(
+        line_items=line_items,
+        metadata=metadata,
+        client_reference_id=order.order_number,
+        stripe_customer_id=customer.stripe_customer_id,
+        customer_email=customer.user.email,
+        idempotency_key=idem_key,
+    )
+    payment.stripe_checkout_session_id = session_id
+    db.add(payment)
+    db.commit()
+    return checkout_url
+
+
+def _build_order_from_cart(
+    db: Session,
+    *,
+    cart: Cart,
+    customer: Customer,
+) -> tuple[Order, dict[UUID, str], list[dict]]:
     order = Order(
         id=uuid4(),
         order_number=_gen_order_number(db),
@@ -175,7 +330,10 @@ def create_order(db: Session, current: CurrentUser) -> OrderCreateResponse:
         stock_deducted=False,
     )
     unit_codes: dict[UUID, str] = {}
+    hold_lines: list[tuple[Inventory, Decimal]] = []
     subtotal = Decimal("0.00")
+    snapshot = _cart_snapshot_from_cart(cart)
+
     for cart_item in sorted(cart.items, key=lambda i: (i.product.name, i.product.sku)):
         found = store_service.find_sellable(
             db,
@@ -192,19 +350,21 @@ def create_order(db: Session, current: CurrentUser) -> OrderCreateResponse:
                 ),
             )
         product, inventory = found
-        if cart_item.qty > inventory.current_stock:
+        avail = hold_service.available_qty(inventory)
+        if cart_item.qty > avail:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=(
                     f"{product.name} ({sku}) is not available in sufficient quantity. "
-                    f"Currently available stock: {inventory.current_stock}. "
+                    f"Currently available stock: {avail}. "
                     f"Requested: {cart_item.qty}."
                 ),
             )
         assert product.price is not None
-        total = cart_service.line_total(product.price, cart_item.qty)
-        subtotal += total
+        line = cart_service.line_total(product.price, cart_item.qty)
+        subtotal += line
         unit_codes[product.id] = product.unit_code
+        hold_lines.append((inventory, cart_item.qty))
         order.items.append(
             OrderItem(
                 product_id=product.id,
@@ -212,17 +372,93 @@ def create_order(db: Session, current: CurrentUser) -> OrderCreateResponse:
                 sku=product.sku,
                 unit_price=product.price,
                 qty=cart_item.qty,
-                line_total=total,
+                line_total=line,
             )
         )
 
-    # subtotal = sum of line totals; total = payable amount (same until tax/shipping).
     order.subtotal = cart_service.money(subtotal)
     order.total = order.subtotal
+    cart.version = (cart.version or 1) + 1
+    order.cart_version = cart.version
+    order.cart_snapshot = snapshot
     db.add(order)
     db.flush()
+    hold_service.create_holds_for_order(db, order, hold_lines)
+    _detach_snapshot_lines(db, cart, snapshot)
+    db.add(cart)
+    return order, unit_codes, snapshot
 
-    # Money row mirrors order.total; Stripe ids filled after Checkout Session create.
+
+def create_order(db: Session, current: CurrentUser) -> OrderCreateResponse:
+    """Cart → PENDING_PAYMENT order + soft hold + PENDING payment + Stripe Checkout."""
+    lazy_expire_unpaid_orders(db)
+    stripe_service.ensure_configured()
+    customer = customer_service.get_customer_for_user(db, current.id)
+
+    cart = cart_service.lock_cart(db, customer)
+    cart = cart_service.load_cart_for_customer(db, customer)
+    if not cart.items:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Your cart is empty. Add items before placing an order.",
+        )
+    if not cart.warehouse.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Warehouse is inactive. Please choose another warehouse.",
+        )
+
+    live_snapshot = _cart_snapshot_from_cart(cart)
+    existing = _find_active_unpaid_order(
+        db,
+        customer_id=customer.id,
+        warehouse_id=cart.warehouse_id,
+    )
+    if existing is not None:
+        if not _snapshots_equal(existing.cart_snapshot, live_snapshot):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "code": "active_unpaid_order_cart_mismatch",
+                    "message": (
+                        "You already have an unpaid order for this warehouse with a "
+                        "different cart. Pay or cancel that order before creating a new one."
+                    ),
+                    "order_id": str(existing.id),
+                },
+            )
+        payment = _latest_pending_payment(db, existing.id)
+        if payment is None:
+            payment = Payment(
+                order_id=existing.id,
+                customer_id=customer.id,
+                status=PaymentStatus.PENDING,
+                amount=existing.total,
+                currency=existing.currency,
+                provider=PaymentProvider.STRIPE,
+            )
+            db.add(payment)
+            db.commit()
+        try:
+            checkout_url = _ensure_checkout_session(
+                db, existing, payment, customer
+            )
+        except HTTPException:
+            raise _stripe_checkout_retry_http(existing.id) from None
+        loaded = _load_order(db, existing.id)
+        assert loaded is not None
+        return OrderCreateResponse(
+            order=serialize_order(
+                loaded,
+                _latest_payment(db, loaded.id),
+                include_internal=False,
+            ),
+            payment_id=payment.id,
+            checkout_url=checkout_url,
+        )
+
+    order, unit_codes, _snapshot = _build_order_from_cart(db, cart=cart, customer=customer)
+
     payment = Payment(
         order_id=order.id,
         customer_id=customer.id,
@@ -232,37 +468,18 @@ def create_order(db: Session, current: CurrentUser) -> OrderCreateResponse:
         provider=PaymentProvider.STRIPE,
     )
     db.add(payment)
-    db.flush()
+    db.commit()
 
     try:
-        if not customer.stripe_customer_id:
-            customer.stripe_customer_id = stripe_service.create_customer(
-                email=customer.user.email,
-                name=customer.name,
-                phone=customer.phone,
-                customer_id=str(customer.id),
-            )
-            db.add(customer)
-        metadata = {
-            "order_id": str(order.id),
-            "payment_id": str(payment.id),
-            "order_number": order.order_number,
-        }
-        session_id, checkout_url = stripe_service.create_checkout_session(
-            line_items=_build_stripe_line_items(list(order.items), unit_codes),
-            metadata=metadata,
-            client_reference_id=order.order_number,
-            stripe_customer_id=customer.stripe_customer_id,
-            customer_email=customer.user.email,
-            idempotency_key=f"checkout-{payment.id}",
+        checkout_url = _ensure_checkout_session(
+            db,
+            order,
+            payment,
+            customer,
+            unit_codes=unit_codes,
         )
     except HTTPException:
-        db.rollback()
-        raise
-
-    payment.stripe_checkout_session_id = session_id
-    db.add(payment)
-    db.commit()
+        raise _stripe_checkout_retry_http(order.id) from None
 
     loaded = _load_order(db, order.id)
     assert loaded is not None
@@ -313,6 +530,7 @@ def list_orders(
     page: int = 1,
     page_size: int = 20,
 ) -> OrderListResponse:
+    lazy_expire_unpaid_orders(db)
     customer = _scope_customer(
         db,
         current,
@@ -416,6 +634,7 @@ def list_orders(
 
 
 def get_order(db: Session, current: CurrentUser, order_id: UUID) -> OrderResponse:
+    lazy_expire_unpaid_orders(db)
     customer = _scope_customer(
         db,
         current,
@@ -443,6 +662,7 @@ def cancel_order(
     payload: OrderCancelRequest | None,
 ) -> OrderResponse:
     """Explicit cancel only — own PENDING_PAYMENT orders."""
+    lazy_expire_unpaid_orders(db)
     ensure_permission(current, "order.cancel_own")
     customer = customer_service.get_customer_for_user(db, current.id)
 
@@ -478,9 +698,10 @@ def cancel_order(
         if payment.stripe_checkout_session_id:
             session_ids.append(payment.stripe_checkout_session_id)
 
+    hold_service.release_holds_for_order(db, order)
     order.status = OrderStatus.CANCELLED
     order.cancel_reason = payload.reason if payload else None
-    order.cancelled_at = datetime.now(timezone.utc)
+    order.cancelled_at = _now()
     db.add(order)
     db.commit()
 
@@ -494,3 +715,203 @@ def cancel_order(
         _latest_payment(db, order_id),
         include_internal=False,
     )
+
+
+def _expire_open_checkout_or_raise(session_ids: list[str]) -> None:
+    for session_id in session_ids:
+        stripe_service.expire_checkout_session(session_id)
+        try:
+            session = stripe_service.retrieve_checkout_session(session_id)
+        except HTTPException:
+            continue
+        if stripe_service.checkout_session_is_open(session):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    "The previous checkout session is still open. "
+                    "Wait a moment and try paying again."
+                ),
+            )
+
+
+def retry_payment(
+    db: Session,
+    current: CurrentUser,
+    order_id: UUID,
+) -> OrderCreateResponse:
+    """New Checkout Session for an unpaid order (cancels other pending payments)."""
+    lazy_expire_unpaid_orders(db)
+    stripe_service.ensure_configured()
+    ensure_permission(current, "order.create")
+    customer = customer_service.get_customer_for_user(db, current.id)
+
+    order = db.scalar(
+        select(Order)
+        .where(Order.id == order_id, Order.customer_id == customer.id)
+        .options(*_order_load_options())
+        .with_for_update()
+    )
+    if order is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Order not found.",
+        )
+
+    if order.status != OrderStatus.PENDING_PAYMENT:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only orders waiting for payment can be paid again.",
+        )
+    if _order_has_succeeded_payment(db, order.id):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This order has already been paid.",
+        )
+
+    pending_payments = db.scalars(
+        select(Payment)
+        .where(
+            Payment.order_id == order.id,
+            Payment.status == PaymentStatus.PENDING,
+        )
+        .with_for_update()
+    ).all()
+    session_ids: list[str] = []
+    for payment in pending_payments:
+        payment.status = PaymentStatus.CANCELLED
+        db.add(payment)
+        if payment.stripe_checkout_session_id:
+            session_ids.append(payment.stripe_checkout_session_id)
+    db.commit()
+
+    if session_ids:
+        _expire_open_checkout_or_raise(session_ids)
+
+    order = db.scalar(
+        select(Order)
+        .where(Order.id == order_id, Order.customer_id == customer.id)
+        .options(*_order_load_options())
+        .with_for_update()
+    )
+    assert order is not None
+    if order.status != OrderStatus.PENDING_PAYMENT or _order_has_succeeded_payment(
+        db, order.id
+    ):
+        loaded = _load_order(db, order_id)
+        assert loaded is not None
+        latest = _latest_payment(db, order_id)
+        if latest and latest.status == PaymentStatus.SUCCEEDED:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="This order has already been paid.",
+            )
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This order is no longer waiting for payment.",
+        )
+
+    payment = Payment(
+        order_id=order.id,
+        customer_id=customer.id,
+        status=PaymentStatus.PENDING,
+        amount=order.total,
+        currency=order.currency,
+        provider=PaymentProvider.STRIPE,
+    )
+    db.add(payment)
+    db.commit()
+
+    try:
+        checkout_url = _ensure_checkout_session(db, order, payment, customer)
+    except HTTPException:
+        raise _stripe_checkout_retry_http(order.id) from None
+
+    loaded = _load_order(db, order.id)
+    assert loaded is not None
+    return OrderCreateResponse(
+        order=serialize_order(
+            loaded,
+            _latest_payment(db, loaded.id),
+            include_internal=False,
+        ),
+        payment_id=payment.id,
+        checkout_url=checkout_url,
+    )
+
+
+def _cancel_expired_unpaid_order(db: Session, order: Order) -> tuple[bool, list[str]]:
+    """Cancel one TTL-expired order inside a transaction."""
+    if order.status != OrderStatus.PENDING_PAYMENT:
+        return False, []
+    if order.hold_status != HoldStatus.ACTIVE:
+        return False, []
+    if order.hold_expires_at is None or order.hold_expires_at >= _now():
+        return False, []
+
+    pending_payments = db.scalars(
+        select(Payment)
+        .where(
+            Payment.order_id == order.id,
+            Payment.status.in_([PaymentStatus.PENDING, PaymentStatus.FAILED]),
+        )
+        .with_for_update()
+    ).all()
+    session_ids: list[str] = []
+    for payment in pending_payments:
+        payment.status = PaymentStatus.CANCELLED
+        db.add(payment)
+        if payment.stripe_checkout_session_id:
+            session_ids.append(payment.stripe_checkout_session_id)
+
+    hold_service.release_holds_for_order(db, order)
+    order.status = OrderStatus.CANCELLED
+    order.cancel_reason = "Payment window expired"
+    order.cancelled_at = _now()
+    db.add(order)
+    return True, session_ids
+
+
+def expire_unpaid_orders(db: Session) -> int:
+    """Cancel expired PENDING_PAYMENT orders and release soft holds.
+
+    Used by optional cron/scripts and by lazy_expire_unpaid_orders on API traffic
+    (Render Free has no cron).
+    """
+    now = _now()
+    order_ids = list(
+        db.scalars(
+            select(Order.id).where(
+                Order.status == OrderStatus.PENDING_PAYMENT,
+                Order.hold_status == HoldStatus.ACTIVE,
+                Order.hold_expires_at.isnot(None),
+                Order.hold_expires_at < now,
+            )
+        ).all()
+    )
+    expired = 0
+    for order_id in order_ids:
+        order = db.scalar(select(Order).where(Order.id == order_id).with_for_update())
+        if order is None:
+            continue
+        did_cancel, session_ids = _cancel_expired_unpaid_order(db, order)
+        if did_cancel:
+            db.commit()
+            expired += 1
+            for session_id in session_ids:
+                stripe_service.expire_checkout_session(session_id)
+        else:
+            db.rollback()
+    return expired
+
+
+def lazy_expire_unpaid_orders(db: Session) -> int:
+    """Best-effort hold TTL sweep on normal API requests (no Render cron needed)."""
+    try:
+        return expire_unpaid_orders(db)
+    except Exception:
+        logger.exception("lazy_expire_unpaid_orders failed")
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        return 0

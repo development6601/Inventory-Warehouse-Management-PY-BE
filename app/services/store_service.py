@@ -1,7 +1,7 @@
 """Customer store: warehouse picker + warehouse-scoped sellable catalog.
 
-Sellable = product.is_active AND price IS NOT NULL AND inventory.current_stock > 0
-for the chosen warehouse. A customer's cart is locked to one warehouse.
+Sellable = product.is_active AND price IS NOT NULL AND available stock > 0
+(current_stock - reserved_qty) for the chosen warehouse. A customer's cart is locked to one warehouse.
 """
 
 from __future__ import annotations
@@ -64,7 +64,7 @@ def _to_list_item(product: Product, inventory: Inventory) -> StoreProductListIte
         unit_code=product.unit_code,
         unit_label=UnitCode.LABELS.get(product.unit_code, product.unit_code),
         price=product.price,
-        available_qty=inventory.current_stock,
+        available_qty=inventory.available_qty,
         primary_image_url=primary_image_url(product),
         images=[
             StoreProductImage(
@@ -99,7 +99,7 @@ def sellable_filters(warehouse_id: UUID) -> list:
         Inventory.warehouse_id == warehouse_id,
         Product.is_active.is_(True),
         Product.price.is_not(None),
-        Inventory.current_stock > 0,
+        (Inventory.current_stock - Inventory.reserved_qty) > 0,
     ]
 
 
@@ -217,6 +217,9 @@ def list_products(
     page: int = 1,
     page_size: int = 20,
 ) -> StoreProductListResponse:
+    from app.services.order_service import lazy_expire_unpaid_orders
+
+    lazy_expire_unpaid_orders(db)
     warehouse = _resolve_catalog_warehouse(db, current, warehouse_id)
 
     filters = sellable_filters(warehouse.id)
@@ -273,6 +276,9 @@ def get_product(
     *,
     warehouse_id: UUID | None = None,
 ) -> StoreProductResponse:
+    from app.services.order_service import lazy_expire_unpaid_orders
+
+    lazy_expire_unpaid_orders(db)
     warehouse = _resolve_catalog_warehouse(db, current, warehouse_id)
     found = find_sellable(db, product_id=product_id, warehouse_id=warehouse.id)
     if found is None:
@@ -300,9 +306,12 @@ def available_qty_map(
     if not product_ids:
         return {}
     rows = db.execute(
-        select(Inventory.product_id, Inventory.current_stock).where(
+        select(
+            Inventory.product_id,
+            Inventory.current_stock - Inventory.reserved_qty,
+        ).where(
             Inventory.warehouse_id == warehouse_id,
             Inventory.product_id.in_(product_ids),
         )
     ).all()
-    return {product_id: stock for product_id, stock in rows}
+    return {product_id: avail for product_id, avail in rows}

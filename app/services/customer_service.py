@@ -45,7 +45,11 @@ def _load_customer_by_user_id(db: Session, user_id: UUID) -> Customer | None:
     )
 
 
-def serialize_customer(customer: Customer) -> CustomerResponse:
+def serialize_customer(
+    customer: Customer,
+    *,
+    include_stripe_ids: bool = True,
+) -> CustomerResponse:
     user = customer.user
     return CustomerResponse(
         id=customer.id,
@@ -55,7 +59,9 @@ def serialize_customer(customer: Customer) -> CustomerResponse:
         phone=customer.phone,
         address=customer.address,
         is_active=customer.is_active and user.is_active,
-        stripe_customer_id=customer.stripe_customer_id,
+        stripe_customer_id=(
+            customer.stripe_customer_id if include_stripe_ids else None
+        ),
         created_at=customer.created_at,
         updated_at=customer.updated_at,
     )
@@ -202,7 +208,9 @@ def update_me(
     payload: CustomerUpdateRequest,
 ) -> CustomerResponse:
     customer = get_customer_for_user(db, user_id)
-    return update_customer(db, customer.id, payload)
+    updated = update_customer(db, customer.id, payload)
+    # Customer self-profile never exposes Stripe internal IDs.
+    return updated.model_copy(update={"stripe_customer_id": None})
 
 
 def set_customer_status(

@@ -2,11 +2,14 @@ import asyncio
 from contextlib import asynccontextmanager
 
 import socketio
+from pathlib import Path
+
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from sqlalchemy import text
@@ -17,6 +20,10 @@ from app.core.config import settings
 from app.core.rate_limit import limiter
 from app.database.connection import engine
 from app.realtime.socket import bind_event_loop, sio
+
+_ROOT = Path(__file__).resolve().parents[1]
+_STATIC_DIR = _ROOT / "static"
+_FRONTEND_DIR = _ROOT / "frontend"
 
 
 @asynccontextmanager
@@ -70,6 +77,14 @@ app.add_middleware(
 )
 
 app.include_router(api_router)
+
+# Minimal Stripe redirect pages (also used if frontend is not mounted).
+if _STATIC_DIR.is_dir():
+    app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
+
+# Local/customer UI (store, cart, orders). Open http://127.0.0.1:8000/ui/store.html
+if _FRONTEND_DIR.is_dir():
+    app.mount("/ui", StaticFiles(directory=str(_FRONTEND_DIR), html=True), name="frontend")
 
 
 def _swagger_file_pickers(schema: dict) -> None:

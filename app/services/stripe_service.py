@@ -50,6 +50,18 @@ def _stripe_error(exc: stripe.StripeError, action: str) -> HTTPException:
     )
 
 
+def _stripe_value(obj: Any, key: str, default: Any = None) -> Any:
+    """Read a field from a Stripe Object or plain dict (SDK forbids .get on resources)."""
+    if obj is None:
+        return default
+    if isinstance(obj, dict):
+        return obj.get(key, default)
+    try:
+        return obj[key]
+    except (KeyError, TypeError):
+        return default
+
+
 def create_customer(*, email: str, name: str, phone: str, customer_id: str) -> str:
     ensure_configured()
     try:
@@ -114,13 +126,30 @@ def create_checkout_session(
     except stripe.StripeError as exc:
         raise _stripe_error(exc, "start checkout") from exc
 
-    url = session.get("url")
-    if not url:
+    session_id = _stripe_value(session, "id")
+    url = _stripe_value(session, "url")
+    if not session_id or not url:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="The payment provider did not return a checkout link. Please try again.",
         )
-    return session["id"], url
+    return str(session_id), str(url)
+
+
+def retrieve_checkout_session(session_id: str) -> dict[str, Any]:
+    """Fetch current Checkout Session state from Stripe."""
+    ensure_configured()
+    try:
+        session = stripe.checkout.Session.retrieve(session_id, api_key=_api_key())
+    except stripe.StripeError as exc:
+        raise _stripe_error(exc, "load the checkout session") from exc
+    if hasattr(session, "to_dict"):
+        return session.to_dict()
+    return dict(session)
+
+
+def checkout_session_is_open(session: dict[str, Any]) -> bool:
+    return _stripe_value(session, "status") == "open"
 
 
 def expire_checkout_session(session_id: str) -> None:
@@ -188,7 +217,7 @@ def create_refund(
     except stripe.StripeError as exc:
         raise _stripe_error(exc, "refund the payment") from exc
     return {
-        "id": refund["id"],
-        "status": refund.get("status"),
-        "failure_reason": refund.get("failure_reason"),
+        "id": str(_stripe_value(refund, "id") or ""),
+        "status": _stripe_value(refund, "status"),
+        "failure_reason": _stripe_value(refund, "failure_reason"),
     }

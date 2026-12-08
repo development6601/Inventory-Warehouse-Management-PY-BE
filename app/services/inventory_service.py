@@ -38,6 +38,7 @@ from app.schemas.inventories import (
     StockTransferResponse,
     TransferItemResponse,
 )
+from app.services import hold_service
 from app.services.idempotency_service import IdempotencyContext, finalize as finalize_idempotency
 
 
@@ -489,7 +490,7 @@ def stock_out(
     )
 
     inv = _lock_inventory(db, product_id=product.id, warehouse_id=warehouse.id)
-    available = inv.current_stock if inv is not None else Decimal("0")
+    available = hold_service.available_qty(inv) if inv is not None else Decimal("0")
     if inv is None or available < payload.quantity:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -498,6 +499,10 @@ def stock_out(
                 requested=payload.quantity,
             ),
         )
+
+    hold_service.assert_available_for_reduction(
+        inv, payload.quantity, action="stock-out"
+    )
 
     before = inv.current_stock
     after = before - payload.quantity
@@ -594,7 +599,7 @@ def adjust_stock(
         )
     else:
         inv = _lock_inventory(db, product_id=product.id, warehouse_id=warehouse.id)
-        available = inv.current_stock if inv is not None else Decimal("0")
+        available = hold_service.available_qty(inv) if inv is not None else Decimal("0")
         if inv is None or available + payload.quantity_delta < 0:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -604,6 +609,9 @@ def adjust_stock(
                     f"Adjustment: {payload.quantity_delta}."
                 ),
             )
+        hold_service.assert_available_for_reduction(
+            inv, -payload.quantity_delta, action="adjust stock down"
+        )
 
     before = inv.current_stock
     after = before + payload.quantity_delta
@@ -760,7 +768,7 @@ def create_transfer(
                 Inventory.warehouse_id == source.id,
             )
         )
-        available = inv.current_stock if inv is not None else Decimal("0")
+        available = hold_service.available_qty(inv) if inv is not None else Decimal("0")
         if available < qty:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -808,7 +816,11 @@ def create_transfer(
     line_alert_outcomes: list[tuple] = []
     for product, qty in resolved:
         source_inv = locked.get((source.id, product.id))
-        available = source_inv.current_stock if source_inv is not None else Decimal("0")
+        available = (
+            hold_service.available_qty(source_inv)
+            if source_inv is not None
+            else Decimal("0")
+        )
         if source_inv is None or available < qty:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -818,6 +830,9 @@ def create_transfer(
                     + _insufficient_stock_detail(available=available, requested=qty)
                 ),
             )
+        hold_service.assert_available_for_reduction(
+            source_inv, qty, action="transfer stock from"
+        )
 
         before_src = source_inv.current_stock
         after_src = before_src - qty

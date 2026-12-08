@@ -39,6 +39,13 @@ class Inventory(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         default=Decimal("0"),
         server_default="0",
     )
+    # Soft holds for unpaid orders. available = current_stock - reserved_qty.
+    reserved_qty: Mapped[Decimal] = mapped_column(
+        Numeric(14, 3),
+        nullable=False,
+        default=Decimal("0"),
+        server_default="0",
+    )
 
     product: Mapped[Product] = relationship()
     warehouse: Mapped[Warehouse] = relationship()
@@ -53,7 +60,19 @@ class Inventory(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "current_stock >= 0",
             name="ck_inventories_current_stock_non_negative",
         ),
+        CheckConstraint(
+            "reserved_qty >= 0",
+            name="ck_inventories_reserved_qty_non_negative",
+        ),
+        CheckConstraint(
+            "reserved_qty <= current_stock",
+            name="ck_inventories_reserved_lte_stock",
+        ),
     )
+
+    @property
+    def available_qty(self) -> Decimal:
+        return self.current_stock - self.reserved_qty
 
     def __repr__(self) -> str:
         return (

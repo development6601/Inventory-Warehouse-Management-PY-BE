@@ -25,10 +25,11 @@ router = APIRouter(prefix="/orders", tags=["Orders"])
     status_code=201,
     summary="Create order from cart",
     description=(
-        "Snapshots the cart into a PENDING_PAYMENT order, creates a PENDING payment "
-        "and a Stripe Checkout Session. Redirect the customer to `checkout_url`. "
-        "Stock is deducted only after the Stripe webhook confirms payment. "
-        "Returns 503 when Stripe is not configured."
+        "Snapshots the cart, reserves stock (soft hold), creates a PENDING payment "
+        "and a Stripe Checkout Session. Redirect to `checkout_url`. "
+        "Stock is deducted after webhook payment confirmation (hold→OUT). "
+        "Returns 409 when an unpaid order exists with a different cart; "
+        "503 when Stripe is unavailable or checkout init fails (retry via POST .../pay)."
     ),
 )
 def create_order(
@@ -102,3 +103,20 @@ def cancel_order(
     payload: Annotated[OrderCancelRequest | None, Body()] = None,
 ):
     return order_service.cancel_order(db, current, order_id, payload)
+
+
+@router.post(
+    "/{order_id}/pay",
+    response_model=OrderCreateResponse,
+    summary="Retry payment for unpaid order",
+    description=(
+        "Creates a new PENDING payment and Stripe Checkout Session for an order in "
+        "PENDING_PAYMENT. Cancels any other pending payment attempts first."
+    ),
+)
+def retry_payment(
+    order_id: UUID,
+    db: Annotated[Session, Depends(get_db)],
+    current: Annotated[CurrentUser, Depends(require_customer_permission("order.create"))],
+):
+    return order_service.retry_payment(db, current, order_id)

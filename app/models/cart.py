@@ -4,7 +4,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from sqlalchemy import CheckConstraint, ForeignKey, Numeric, UniqueConstraint
+from sqlalchemy import CheckConstraint, ForeignKey, Integer, Numeric, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.types import Uuid
 
@@ -33,6 +33,12 @@ class Cart(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         ForeignKey("warehouses.id", ondelete="RESTRICT"),
         nullable=False,
         index=True,
+    )
+    version: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=1,
+        server_default="1",
     )
 
     customer: Mapped[Customer] = relationship(foreign_keys=[customer_id])

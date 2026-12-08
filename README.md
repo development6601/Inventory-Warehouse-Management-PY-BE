@@ -216,6 +216,7 @@ uvicorn app.main:socket_app --reload
 
 - Swagger: http://127.0.0.1:8000/docs  
 - Health: http://127.0.0.1:8000/health  
+- Customer UI (local): http://127.0.0.1:8000/ui/store.html  
 - Socket.IO: same host/port (use `socket_app` so realtime notifications work)  
 
 Admin: use an existing Admin account on the database (seed does not create users).
@@ -237,8 +238,32 @@ Shared validators in `app/schemas/common.py` apply on Admin user create/update, 
   - Local (no `+`): 10–15 digits (spaces/dashes allowed in input).
   - International: start with `+`, then 8–15 digits (E.164-style), e.g. `+919876543210`, `+1 202-555-0182`, `+44 7911 123456`.
 
+## Customer commerce (soft holds + Stripe)
+
+Checkout creates a `PENDING_PAYMENT` order, soft-holds stock (`inventories.reserved_qty` + `order_hold_lines`), commits the payment row first, then starts Stripe Checkout. Webhook confirmation consumes the hold into stock OUT. Unpaid holds expire after **30 minutes**.
+
+### Hold TTL (no Render Cron required)
+
+Unpaid soft holds expire after **30 minutes**. On **Render Free**, Cron Jobs are paid, so the API runs a **lazy TTL** sweep on normal traffic (store, cart, create/list/get order, pay, cancel). Expired unpaid orders are cancelled and reserved stock is released automatically.
+
+Optional scripts (manual or later paid Cron) still work:
+
+```powershell
+python scripts/expire_order_holds.py
+python scripts/process_needs_refund.py
+```
+
+`process_needs_refund.py` needs Stripe keys. It refunds charges flagged `payments.needs_refund` (late pay after cancel / duplicate success).
+
+### Stripe env
+
+Set on Render (and local `.env` for E2E): `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_SUCCESS_URL`, `STRIPE_CANCEL_URL`. Webhook path: `POST /api/v1/webhooks/stripe`.
+
 ## Tests
 
 ```powershell
 pytest tests/test_api_e2e.py -q
+pytest tests/test_commerce_holds.py -q
 ```
+
+`test_commerce_holds.py` tags rows with `holdsmoke_*` / `TST-*` and deletes them in teardown (safe on shared Render Postgres). Full Stripe Checkout E2E still needs test keys.

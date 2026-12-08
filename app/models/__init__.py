@@ -4,9 +4,11 @@ from app.models.cart import Cart, CartItem
 from app.models.category import Category
 from app.models.constants import (
     AlertStatus,
+    HoldStatus,
     InventoryTransactionType,
     OrderStatus,
     PaymentProvider,
+    PaymentRefundNeedStatus,
     PaymentStatus,
     RefundStatus,
     RoleCode,
@@ -19,7 +21,7 @@ from app.models.idempotency_key import IdempotencyKey
 from app.models.inventory import Inventory
 from app.models.inventory_transaction import InventoryTransaction
 from app.models.notification import Notification
-from app.models.order import Order, OrderItem
+from app.models.order import Order, OrderHoldLine, OrderItem
 from app.models.password_reset_token import PasswordResetToken
 from app.models.payment import Payment, PaymentRefund, StripeWebhookEvent
 from app.models.permission import Permission
@@ -42,18 +44,21 @@ __all__ = [
     "CartItem",
     "Category",
     "Customer",
+    "HoldStatus",
     "IdempotencyKey",
     "Inventory",
     "InventoryTransaction",
     "InventoryTransactionType",
     "Notification",
     "Order",
+    "OrderHoldLine",
     "OrderItem",
     "OrderStatus",
     "PasswordResetToken",
     "Payment",
     "PaymentProvider",
     "PaymentRefund",
+    "PaymentRefundNeedStatus",
     "PaymentStatus",
     "Permission",
     "Product",

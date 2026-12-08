@@ -60,6 +60,28 @@ class PaymentProvider:
     STRIPE = "stripe"
 
 
+class HoldStatus:
+    """Order-level and order_hold_lines status."""
+
+    NONE = "NONE"
+    ACTIVE = "ACTIVE"
+    RELEASED = "RELEASED"
+    CONSUMED = "CONSUMED"
+
+    ALL: tuple[str, ...] = (NONE, ACTIVE, RELEASED, CONSUMED)
+
+
+class PaymentRefundNeedStatus:
+    """Application refund requirement separate from Payment.status."""
+
+    NONE = "NONE"
+    PENDING = "PENDING"
+    SUCCEEDED = "SUCCEEDED"
+    FAILED = "FAILED"
+
+    ALL: tuple[str, ...] = (NONE, PENDING, SUCCEEDED, FAILED)
+
+
 class InventoryTransactionType:
     """Module 5 transaction types (PDF)."""
 
