@@ -31,14 +31,14 @@
     }
     toast(errorMessage(me.data, "Session expired. Please sign in again."), "error");
     store.clearSession();
-    location.href = "login.html";
+    location.href = "login.html?next=support-chat.html";
     return;
   }
   syncUserFromMe(me.data);
   if (!store.user || !store.user.name) {
     toast("Could not load your profile. Please sign in again.", "error");
     store.clearSession();
-    location.href = "login.html";
+    location.href = "login.html?next=support-chat.html";
     return;
   }
 

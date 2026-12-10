@@ -236,7 +236,8 @@ Committed and mounted at `/static` by FastAPI (also on Render). Full app UI live
 |------|---------|
 | `/static/order-success.html` | Stripe success redirect |
 | `/static/order-cancel.html` | Stripe cancel redirect |
-| `/static/support-chat.html` | GitHub-visible support chat copy (use `/ui/support-chat.html` locally) |
+| `/static/login.html` | Sign-in for the static support pack (Render / GitHub) |
+| `/static/support-chat.html` | Support chat UI (customer + warehouse); API is same host on Render |
 
 Set Render:
 

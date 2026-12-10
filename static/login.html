@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Sign in · Inventory Works</title>
+  <link rel="stylesheet" href="css/styles.css?v=34" />
+</head>
+<body>
+  <div class="auth-page">
+    <div class="auth-card">
+      <h1 class="auth-brand">Inventory Works</h1>
+      <p class="auth-sub">
+        Sign in to use Support chat on this host. Staff, managers, admins, and customers
+        use the same page; after login you open the warehouse support desk.
+      </p>
+
+      <div id="bootError" class="hidden" style="background:#fee4e2;color:#b42318;padding:0.75rem;border-radius:10px;margin-bottom:0.9rem"></div>
+
+      <div class="field">
+        <label for="email">Email</label>
+        <input id="email" type="email" autocomplete="username" />
+      </div>
+      <div class="field">
+        <label for="password">Password</label>
+        <input id="password" type="password" autocomplete="current-password" />
+      </div>
+      <div class="auth-actions">
+        <button type="button" id="submitBtn">Sign in</button>
+      </div>
+
+      <p class="muted" style="margin-top:0.85rem;font-size:0.85rem">
+        Customer accounts are created by Admin. Staff accounts are created on Users.
+      </p>
+
+      <div class="api-note">
+        <label for="apiBase">API server</label>
+        <input id="apiBase" />
+        <p class="muted" style="margin:0.4rem 0 0">
+          On Render this should be the same site origin (auto-filled). Locally use
+          <code>http://127.0.0.1:8000</code>.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <script src="js/api.js?v=34"></script>
+  <script>
+    (function () {
+      var boot = document.getElementById("bootError");
+      function showError(msg) {
+        boot.classList.remove("hidden");
+        boot.textContent = msg;
+      }
+
+      if (!window.IW) {
+        showError("Could not load app script. Press Ctrl+F5 and try again.");
+        return;
+      }
+
+      var store = IW.store;
+      var api = IW.api;
+      var saveAuthPayload = IW.saveAuthPayload;
+      var errorMessage = IW.errorMessage;
+      var toast = IW.toast;
+      var homeHrefForRole = IW.homeHrefForRole;
+
+      // Already signed in → support desk.
+      if (store.access) {
+        location.href = "support-chat.html";
+        return;
+      }
+
+      var apiInput = document.getElementById("apiBase");
+      apiInput.value = store.apiBase;
+
+      document.getElementById("submitBtn").onclick = async function () {
+        var email = document.getElementById("email").value.trim();
+        var password = document.getElementById("password").value;
+        if (!email || !password) {
+          toast("Enter email and password.", "error");
+          return;
+        }
+
+        store.apiBase = (apiInput.value || "").trim() || store.apiBase;
+        var btn = document.getElementById("submitBtn");
+        btn.disabled = true;
+        btn.textContent = "Signing in…";
+
+        var result = await api("POST", "/api/v1/auth/login", {
+          body: { email: email, password: password },
+          auth: false,
+        });
+
+        btn.disabled = false;
+        btn.textContent = "Sign in";
+
+        if (!result.ok) {
+          toast(errorMessage(result.data, "Sign in failed."), "error");
+          return;
+        }
+
+        saveAuthPayload(result.data);
+        location.href = homeHrefForRole(result.data.user && result.data.user.role);
+      };
+
+      document.getElementById("password").addEventListener("keydown", function (e) {
+        if (e.key === "Enter") document.getElementById("submitBtn").click();
+      });
+    })();
+  </script>
+</body>
+</html>

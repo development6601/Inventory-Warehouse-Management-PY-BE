@@ -1,4 +1,31 @@
-const DEFAULT_API = "http://127.0.0.1:8000";
+function defaultApiBase() {
+  try {
+    if (typeof location !== "undefined" && /^https?:$/.test(location.protocol)) {
+      const host = location.hostname || "";
+      const path = location.pathname || "";
+      // Live Render (or any non-local host): API is same origin.
+      if (host && host !== "127.0.0.1" && host !== "localhost") {
+        return location.origin;
+      }
+      // Served by the API itself under /static or /ui.
+      if (path.includes("/static/") || path.includes("/ui/")) {
+        return location.origin;
+      }
+      // Local static file server (e.g. :5500) → local API.
+      if (location.port === "5500" || location.port === "5501") {
+        return "http://127.0.0.1:8000";
+      }
+      if (location.port === "8000") {
+        return location.origin;
+      }
+    }
+  } catch (_) {
+    /* ignore */
+  }
+  return "http://127.0.0.1:8000";
+}
+
+const DEFAULT_API = defaultApiBase();
 
 function normalizeApiBase(value) {
   const cleaned = String(value || "").trim().replace(/\/$/, "");
@@ -8,6 +35,20 @@ function normalizeApiBase(value) {
     cleaned === "http://localhost:8001"
   ) {
     return DEFAULT_API;
+  }
+  // On Render, ignore a leftover local api_base from earlier testing.
+  try {
+    const host = typeof location !== "undefined" ? location.hostname : "";
+    if (
+      host &&
+      host !== "127.0.0.1" &&
+      host !== "localhost" &&
+      (cleaned.includes("127.0.0.1") || cleaned.includes("localhost"))
+    ) {
+      return DEFAULT_API;
+    }
+  } catch (_) {
+    /* ignore */
   }
   return cleaned;
 }
@@ -317,8 +358,9 @@ function isStaffSide() {
 }
 
 /** Where to land after login / when CUSTOMER opens a staff-only page. */
-function homeHrefForRole(role) {
-  return role === "CUSTOMER" ? "store.html" : "index.html";
+/** Static pack only ships support chat — land everyone there after login. */
+function homeHrefForRole(_role) {
+  return "support-chat.html";
 }
 
 /** Format INR rupees from API Numeric strings/numbers. */
