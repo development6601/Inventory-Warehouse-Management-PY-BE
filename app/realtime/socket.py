@@ -259,3 +259,170 @@ def emit_order_status_after_commit(
         "No ASGI event loop for order_status_updated; skipped live push order=%s",
         payload.get("order_id"),
     )
+
+
+def _support_chat_room(chat_id: UUID | str) -> str:
+    return f"support_chat:{chat_id}"
+
+
+async def _emit_support_message(payload: dict[str, Any], *, chat_id: UUID) -> None:
+    room = _support_chat_room(chat_id)
+    try:
+        await sio.emit("support_message", payload, room=room)
+    except Exception:  # noqa: BLE001
+        logger.exception(
+            "Failed to emit support_message to %s for message=%s",
+            room,
+            payload.get("id"),
+        )
+
+
+def emit_support_message_after_commit(
+    payload: dict[str, Any],
+    *,
+    chat_id: UUID,
+) -> None:
+    """Schedule support_message Socket.IO push after DB commit (sync route handlers)."""
+    if not payload or chat_id is None:
+        return
+
+    try:
+        loop = asyncio.get_running_loop()
+        loop.create_task(_emit_support_message(payload, chat_id=chat_id))
+        return
+    except RuntimeError:
+        pass
+
+    loop = _main_loop
+    if loop is not None and loop.is_running():
+        asyncio.run_coroutine_threadsafe(
+            _emit_support_message(payload, chat_id=chat_id),
+            loop,
+        )
+        return
+
+    logger.warning(
+        "No ASGI event loop for support_message; skipped live push chat=%s",
+        chat_id,
+    )
+
+
+def _current_user_from_session(
+    db,
+    session: dict[str, Any],
+):
+    """Rebuild CurrentUser from socket session for authz checks."""
+    from app.core.deps import CurrentUser, get_user_permission_names
+
+    user_id = session.get("user_id")
+    if not user_id:
+        return None
+    try:
+        uid = UUID(str(user_id))
+    except (TypeError, ValueError):
+        return None
+    user = db.scalar(
+        select(User)
+        .where(User.id == uid)
+        .options(
+            joinedload(User.role),
+            joinedload(User.warehouse_assignment),
+        )
+    )
+    if user is None or not user.is_active or user.role is None:
+        return None
+    warehouse_id = None
+    if user.warehouse_assignment is not None:
+        warehouse_id = user.warehouse_assignment.warehouse_id
+    return CurrentUser(
+        user=user,
+        role_code=user.role.code,
+        warehouse_id=warehouse_id,
+        permission_names=get_user_permission_names(db, user.role_id),
+    )
+
+
+@sio.event
+async def support_join(sid: str, data: dict | None = None):
+    """Join support_chat:<id> after verifying the caller may access that chat."""
+    session = await sio.get_session(sid)
+    chat_id_raw = (data or {}).get("chat_id")
+    if not chat_id_raw:
+        return {"ok": False, "error": "chat_id is required."}
+    try:
+        chat_id = UUID(str(chat_id_raw))
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "Invalid chat_id."}
+
+    from fastapi import HTTPException
+
+    from app.services import support_chat_service
+
+    with SessionLocal() as db:
+        current = _current_user_from_session(db, session)
+        if current is None:
+            return {"ok": False, "error": "Unauthorized."}
+        chat = support_chat_service._load_chat(db, chat_id)
+        if chat is None:
+            return {"ok": False, "error": "Chat not found."}
+        try:
+            support_chat_service.assert_can_access_chat(db, current, chat)
+        except HTTPException as exc:
+            return {"ok": False, "error": exc.detail}
+
+    await sio.enter_room(sid, _support_chat_room(chat_id))
+    return {"ok": True, "chat_id": str(chat_id)}
+
+
+@sio.event
+async def support_leave(sid: str, data: dict | None = None):
+    chat_id_raw = (data or {}).get("chat_id")
+    if not chat_id_raw:
+        return {"ok": False, "error": "chat_id is required."}
+    try:
+        chat_id = UUID(str(chat_id_raw))
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "Invalid chat_id."}
+    await sio.leave_room(sid, _support_chat_room(chat_id))
+    return {"ok": True, "chat_id": str(chat_id)}
+
+
+@sio.event
+async def support_send(sid: str, data: dict | None = None):
+    """Optional realtime send path; persists via the same service as REST."""
+    session = await sio.get_session(sid)
+    payload = data or {}
+    chat_id_raw = payload.get("chat_id")
+    body = payload.get("body")
+    if not chat_id_raw:
+        return {"ok": False, "error": "chat_id is required."}
+    try:
+        chat_id = UUID(str(chat_id_raw))
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "Invalid chat_id."}
+
+    from fastapi import HTTPException
+
+    from app.schemas.support import SupportMessageCreateRequest
+    from app.services import support_chat_service
+
+    with SessionLocal() as db:
+        current = _current_user_from_session(db, session)
+        if current is None:
+            return {"ok": False, "error": "Unauthorized."}
+        try:
+            message = support_chat_service.send_message(
+                db,
+                current,
+                chat_id,
+                SupportMessageCreateRequest(body=str(body or "")),
+            )
+        except HTTPException as exc:
+            return {"ok": False, "error": exc.detail}
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("support_send failed sid=%s", sid)
+            return {"ok": False, "error": str(exc) or "Send failed."}
+
+    # Ensure sender is in the room so they also see fan-out if needed.
+    await sio.enter_room(sid, _support_chat_room(chat_id))
+    return {"ok": True, "message": message.model_dump(mode="json")}

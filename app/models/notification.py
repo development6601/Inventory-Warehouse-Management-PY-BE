@@ -87,4 +87,6 @@ assert set(NotificationEventType.ALL) == {
     "LOW_STOCK",
     "ORDER_STATUS",
     "ORDER_NEW",
+    "SUPPORT_CHAT_NEW",
+    "SUPPORT_MESSAGE",
 }

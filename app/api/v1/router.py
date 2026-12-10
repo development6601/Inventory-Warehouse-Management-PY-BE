@@ -15,6 +15,7 @@ from app.api.v1 import (
     reports,
     roles,
     store,
+    support,
     units,
     users,
     warehouses,
@@ -41,4 +42,5 @@ api_router.include_router(store.router)
 api_router.include_router(carts.router)
 api_router.include_router(orders.router)
 api_router.include_router(payments.router)
+api_router.include_router(support.router)
 api_router.include_router(webhooks.router)

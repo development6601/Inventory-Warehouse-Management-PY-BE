@@ -155,6 +155,10 @@ class NotificationEventType:
     ORDER_STATUS = "ORDER_STATUS"
     # Warehouse staff: paid order ready to prepare.
     ORDER_NEW = "ORDER_NEW"
+    # Warehouse staff: customer support message waiting for a reply (one open row per chat).
+    SUPPORT_CHAT_NEW = "SUPPORT_CHAT_NEW"
+    # Customer: staff/manager/admin replied in their support thread.
+    SUPPORT_MESSAGE = "SUPPORT_MESSAGE"
 
     ALL: tuple[str, ...] = (
         STOCK_IN,
@@ -164,6 +168,8 @@ class NotificationEventType:
         LOW_STOCK,
         ORDER_STATUS,
         ORDER_NEW,
+        SUPPORT_CHAT_NEW,
+        SUPPORT_MESSAGE,
     )
 
     # Permission name suffix after notification.receive.
@@ -175,6 +181,8 @@ class NotificationEventType:
         LOW_STOCK: "notification.receive.low_stock",
         ORDER_STATUS: "notification.receive.order_status",
         ORDER_NEW: "notification.receive.order_new",
+        SUPPORT_CHAT_NEW: "notification.receive.support_chat_new",
+        SUPPORT_MESSAGE: "notification.receive.support_message",
     }
 
 

@@ -59,6 +59,10 @@ app = FastAPI(
         {"name": "Cart", "description": "Customer shopping cart."},
         {"name": "Orders", "description": "Customer orders and Stripe Checkout."},
         {"name": "Payments", "description": "Payments and refunds."},
+        {
+            "name": "Support Chat",
+            "description": "Warehouse-scoped customer ↔ staff support chat (REST + Socket.IO).",
+        },
         {"name": "Webhooks", "description": "Stripe webhook receiver."},
         {"name": "Health", "description": "Health checks."},
         {"name": "General", "description": "API info."},

@@ -1,0 +1,536 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Support · Inventory Works</title>
+  <link rel="stylesheet" href="css/styles.css?v=33" />
+  <link rel="stylesheet" href="css/support-chat.css?v=33" />
+</head>
+<body data-page="support-chat" data-sc-theme="day">
+  <div id="page">
+    <div class="sc-shell">
+      <header class="sc-top">
+        <div>
+          <h1>Support desk</h1>
+          <p id="scopeHint">Warehouse-scoped human chat · live over Socket.IO</p>
+        </div>
+        <div class="sc-top-actions">
+          <span class="sc-live" id="liveDot">Connecting…</span>
+          <button type="button" class="sc-btn ghost" id="btnTheme" title="Switch theme">Night</button>
+          <button type="button" class="sc-btn soft" id="btnRefresh">Refresh</button>
+        </div>
+      </header>
+
+      <div class="sc-layout show-list" id="chatLayout">
+        <aside class="sc-rail" id="chatRail">
+          <div class="sc-rail-head">
+            <div>
+              <h2 id="listTitle">Conversations</h2>
+              <p class="hint" id="listHint">Private threads by warehouse</p>
+            </div>
+            <input
+              class="sc-search"
+              id="chatSearch"
+              type="search"
+              placeholder="Search conversations…"
+              autocomplete="off"
+            />
+            <div id="customerOpenWrap" class="sc-open-box" hidden>
+              <label for="openWarehouse">Start with a warehouse</label>
+              <div class="sc-open-row">
+                <select id="openWarehouse">
+                  <option value="">Loading…</option>
+                </select>
+                <button type="button" class="sc-btn" id="btnOpenChat">Open</button>
+              </div>
+            </div>
+          </div>
+          <div class="sc-list" id="chatList">
+            <div class="sc-empty"><strong>Loading</strong>Fetching conversations…</div>
+          </div>
+        </aside>
+
+        <section class="sc-stage" id="chatStage">
+          <div class="sc-stage-head">
+            <div style="display:flex;gap:0.65rem;align-items:center;min-width:0">
+              <button type="button" class="sc-btn ghost sc-back" id="btnBack">Back</button>
+              <div style="min-width:0">
+                <h2 id="threadTitle">Select a conversation</h2>
+                <p class="sub" id="threadSub">Choose a thread from the list</p>
+              </div>
+            </div>
+          </div>
+          <div class="sc-thread" id="thread">
+            <div class="sc-empty">
+              <strong>No chat selected</strong>
+              Pick a conversation, or open a new warehouse thread to begin.
+            </div>
+          </div>
+          <form class="sc-composer" id="composer" hidden>
+            <textarea
+              id="messageBody"
+              maxlength="2000"
+              rows="2"
+              placeholder="Write your message… Enter to send, Shift+Enter for a new line"
+              required
+            ></textarea>
+            <button type="submit" class="sc-btn" id="btnSend">Send</button>
+          </form>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <script src="js/api.js?v=33"></script>
+  <script>
+    window.onIwReady = async function () {
+      const {
+        store,
+        api,
+        toast,
+        errorMessage,
+        $,
+        onClick,
+        formatIST,
+        isAdmin,
+        isCustomer,
+        isStaffSide,
+        connectSupportChatSocket,
+      } = IW;
+
+      const customer = isCustomer();
+      const admin = isAdmin();
+      const staffSide = isStaffSide();
+      let chats = [];
+      let activeChatId = null;
+      let joinedChatId = null;
+      let knownMessageIds = new Set();
+      let sock = null;
+      let searchQ = "";
+
+      const params = new URLSearchParams(location.search);
+      const preferWarehouseId = params.get("warehouse_id") || "";
+      const preferChatId = params.get("chat_id") || "";
+      const layout = $("chatLayout");
+      const isPhone = () => window.matchMedia("(max-width: 719px)").matches;
+
+      const savedTheme = localStorage.getItem("iw_support_theme");
+      if (savedTheme === "night" || savedTheme === "day") {
+        document.body.dataset.scTheme = savedTheme;
+        $("btnTheme").textContent = savedTheme === "night" ? "Day" : "Night";
+      }
+
+      $("scopeHint").textContent = customer
+        ? "Message the warehouse that fulfils your orders. Other warehouses cannot see this thread."
+        : admin
+          ? "Admin view — open any warehouse conversation."
+          : "Reply only to customers for your assigned warehouse.";
+
+      $("listTitle").textContent = customer ? "Your warehouses" : "Customer inbox";
+      $("listHint").textContent = customer
+        ? "One private thread per warehouse."
+        : "Sorted by latest activity.";
+
+      if (customer) {
+        $("customerOpenWrap").hidden = false;
+        await loadWarehouses();
+      }
+
+      function showList() {
+        layout.classList.add("show-list");
+        if (isPhone()) layout.classList.remove("show-thread");
+        else layout.classList.add("show-thread");
+      }
+      function showThread() {
+        layout.classList.add("show-thread");
+        if (isPhone()) layout.classList.remove("show-list");
+        else layout.classList.add("show-list");
+      }
+
+      function setLive(on, label) {
+        const el = $("liveDot");
+        el.classList.toggle("on", !!on);
+        el.textContent = label;
+      }
+
+      function escapeHtml(s) {
+        return String(s || "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      function initials(label) {
+        const parts = String(label || "?")
+          .replace(/[^a-zA-Z0-9 ]/g, " ")
+          .trim()
+          .split(/\s+/)
+          .filter(Boolean);
+        if (!parts.length) return "?";
+        if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+        return (parts[0][0] + parts[1][0]).toUpperCase();
+      }
+
+      function chatLabel(chat) {
+        if (customer) {
+          return (
+            (chat.warehouse?.warehouse_code || "") +
+            " — " +
+            (chat.warehouse?.name || "Warehouse")
+          );
+        }
+        return chat.customer?.name || "Customer";
+      }
+
+      function chatSub(chat) {
+        if (customer) return "Warehouse support";
+        return (
+          (chat.warehouse?.warehouse_code || "") +
+          " · " +
+          (chat.warehouse?.name || "")
+        );
+      }
+
+      function shortWhen(iso) {
+        if (!iso) return "";
+        try {
+          const d = new Date(iso);
+          const now = new Date();
+          const sameDay = d.toDateString() === now.toDateString();
+          if (sameDay) {
+            return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+          }
+          return d.toLocaleDateString([], { month: "short", day: "numeric" });
+        } catch {
+          return formatIST(iso);
+        }
+      }
+
+      async function loadWarehouses() {
+        const r = await api("GET", "/api/v1/store/warehouses");
+        const sel = $("openWarehouse");
+        if (!r.ok) {
+          sel.innerHTML = '<option value="">Unavailable</option>';
+          return;
+        }
+        const items = r.data.items || r.data || [];
+        if (!items.length) {
+          sel.innerHTML = '<option value="">No active warehouses</option>';
+          return;
+        }
+        sel.innerHTML = items
+          .map(
+            (w) =>
+              `<option value="${w.id}">${escapeHtml(w.warehouse_code)} — ${escapeHtml(w.name)}</option>`
+          )
+          .join("");
+        if (preferWarehouseId) sel.value = preferWarehouseId;
+      }
+
+      function filteredChats() {
+        const q = searchQ.trim().toLowerCase();
+        if (!q) return chats;
+        return chats.filter((c) => {
+          const hay = [
+            chatLabel(c),
+            chatSub(c),
+            c.last_message_preview || "",
+          ]
+            .join(" ")
+            .toLowerCase();
+          return hay.includes(q);
+        });
+      }
+
+      function renderChatList() {
+        const box = $("chatList");
+        const rows = filteredChats();
+        if (!chats.length) {
+          box.innerHTML =
+            '<div class="sc-empty"><strong>No conversations yet</strong>' +
+            (customer
+              ? "Choose a warehouse above and open a chat."
+              : "When a customer messages this warehouse, it appears here.") +
+            "</div>";
+          return;
+        }
+        if (!rows.length) {
+          box.innerHTML =
+            '<div class="sc-empty"><strong>No matches</strong>Try another search.</div>';
+          return;
+        }
+        box.innerHTML = rows
+          .map((c) => {
+            const active = c.id === activeChatId ? "active" : "";
+            const label = chatLabel(c);
+            const when = shortWhen(c.last_message_at) || "New";
+            const preview = c.last_message_preview || "Tap to open";
+            return `<button type="button" class="sc-item ${active}" data-chat="${c.id}">
+              <span class="sc-avatar" aria-hidden="true">${escapeHtml(initials(label))}</span>
+              <span class="sc-item-body">
+                <span class="sc-item-top">
+                  <span class="sc-item-title">${escapeHtml(label)}</span>
+                  <span class="sc-item-time">${escapeHtml(when)}</span>
+                </span>
+                <span class="sc-item-preview">${escapeHtml(preview)}</span>
+                <span class="sc-item-sub">${escapeHtml(chatSub(c))}</span>
+              </span>
+            </button>`;
+          })
+          .join("");
+        box.querySelectorAll("[data-chat]").forEach((btn) => {
+          btn.onclick = () => selectChat(btn.getAttribute("data-chat"));
+        });
+      }
+
+      async function loadChats() {
+        const r = await api("GET", "/api/v1/support/chats?page_size=50");
+        if (!r.ok) {
+          toast(errorMessage(r.data, "Could not load chats."), "error");
+          $("chatList").innerHTML =
+            '<div class="sc-empty"><strong>Unavailable</strong>Could not load conversations.</div>';
+          return;
+        }
+        chats = r.data.items || [];
+        renderChatList();
+      }
+
+      async function joinRoom(chatId) {
+        if (!sock || !chatId) return;
+        if (!sock.connected) {
+          setLive(false, "Connecting…");
+          return;
+        }
+        if (joinedChatId && joinedChatId !== chatId) {
+          sock.emit("support_leave", { chat_id: joinedChatId });
+        }
+        const ack = await new Promise((resolve) => {
+          let settled = false;
+          const timer = setTimeout(() => {
+            if (!settled) {
+              settled = true;
+              resolve({ ok: false, error: "Join timeout" });
+            }
+          }, 8000);
+          try {
+            sock.emit("support_join", { chat_id: chatId }, (res) => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timer);
+              resolve(res || { ok: false, error: "Empty join response" });
+            });
+          } catch (err) {
+            if (!settled) {
+              settled = true;
+              clearTimeout(timer);
+              resolve({ ok: false, error: err?.message || "Join error" });
+            }
+          }
+        });
+        if (ack && ack.ok) {
+          joinedChatId = chatId;
+          setLive(true, "Live");
+        } else {
+          // REST history still works; live push may catch up on reconnect.
+          setLive(sock.connected, sock.connected ? "Live (retrying)" : "Offline");
+          console.warn("support_join failed", ack);
+        }
+      }
+
+      function appendBubble(msg, { scroll = true } = {}) {
+        if (!msg || knownMessageIds.has(msg.id)) return;
+        knownMessageIds.add(msg.id);
+        const thread = $("thread");
+        const empty = thread.querySelector(".sc-empty");
+        if (empty) empty.remove();
+        const mine = String(msg.sender_user_id) === String(store.user?.id);
+        const role = msg.sender_role ? ` · ${msg.sender_role}` : "";
+        const el = document.createElement("article");
+        el.className = "sc-bubble " + (mine ? "mine" : "theirs");
+        el.dataset.id = msg.id;
+        el.innerHTML = `
+          <div class="who">${escapeHtml(msg.sender_name || "User")}${escapeHtml(role)}</div>
+          <div class="body">${escapeHtml(msg.body)}</div>
+          <div class="when">${escapeHtml(formatIST(msg.created_at))}</div>
+        `;
+        thread.appendChild(el);
+        if (scroll) thread.scrollTop = thread.scrollHeight;
+      }
+
+      async function loadMessages(chatId) {
+        knownMessageIds = new Set();
+        const thread = $("thread");
+        thread.innerHTML =
+          '<div class="sc-empty"><strong>Loading</strong>Fetching messages…</div>';
+        const r = await api(
+          "GET",
+          `/api/v1/support/chats/${encodeURIComponent(chatId)}/messages?page_size=100`
+        );
+        if (!r.ok) {
+          thread.innerHTML =
+            '<div class="sc-empty"><strong>Unavailable</strong>' +
+            escapeHtml(errorMessage(r.data, "Could not load messages.")) +
+            "</div>";
+          return;
+        }
+        const items = r.data.items || [];
+        thread.innerHTML = "";
+        if (!items.length) {
+          thread.innerHTML =
+            '<div class="sc-empty"><strong>No messages yet</strong>Say hello — the other side sees it live.</div>';
+          return;
+        }
+        items.forEach((m) => appendBubble(m, { scroll: false }));
+        thread.scrollTop = thread.scrollHeight;
+      }
+
+      async function selectChat(chatId) {
+        if (!chatId) return;
+        activeChatId = chatId;
+        const chat = chats.find((c) => c.id === chatId);
+        $("threadTitle").textContent = chat ? chatLabel(chat) : "Conversation";
+        $("threadSub").textContent = chat
+          ? chatSub(chat)
+          : "Warehouse-scoped · human support";
+        $("composer").hidden = false;
+        renderChatList();
+        showThread();
+        await loadMessages(chatId);
+        await joinRoom(chatId);
+        const url = new URL(location.href);
+        url.searchParams.set("chat_id", chatId);
+        history.replaceState({}, "", url);
+        $("messageBody").focus();
+      }
+
+      async function openWithWarehouse() {
+        const warehouse_id = $("openWarehouse").value;
+        if (!warehouse_id) {
+          toast("Pick a warehouse first.", "error");
+          return;
+        }
+        const btn = $("btnOpenChat");
+        btn.disabled = true;
+        const r = await api("POST", "/api/v1/support/chats/open", {
+          body: { warehouse_id },
+        });
+        btn.disabled = false;
+        if (!r.ok) {
+          toast(errorMessage(r.data, "Could not open chat."), "error");
+          return;
+        }
+        await loadChats();
+        await selectChat(r.data.id);
+        toast("Chat ready.", "success");
+      }
+
+      async function sendMessage(e) {
+        e.preventDefault();
+        if (!activeChatId) return;
+        const body = ($("messageBody").value || "").trim();
+        if (!body) {
+          toast("Message cannot be empty.", "error");
+          return;
+        }
+        const btn = $("btnSend");
+        btn.disabled = true;
+        const r = await api(
+          "POST",
+          `/api/v1/support/chats/${encodeURIComponent(activeChatId)}/messages`,
+          { body: { body } }
+        );
+        btn.disabled = false;
+        if (!r.ok) {
+          toast(errorMessage(r.data, "Could not send."), "error");
+          return;
+        }
+        $("messageBody").value = "";
+        appendBubble(r.data);
+        const chat = chats.find((c) => c.id === activeChatId);
+        if (chat) {
+          chat.last_message_at = r.data.created_at;
+          chat.last_message_preview = body.slice(0, 80);
+          chats = [chat, ...chats.filter((c) => c.id !== chat.id)];
+          renderChatList();
+        }
+        $("messageBody").focus();
+      }
+
+      onClick("btnTheme", () => {
+        const next = document.body.dataset.scTheme === "night" ? "day" : "night";
+        document.body.dataset.scTheme = next;
+        localStorage.setItem("iw_support_theme", next);
+        $("btnTheme").textContent = next === "night" ? "Day" : "Night";
+      });
+      onClick("btnBack", showList);
+      onClick("btnRefresh", async () => {
+        await loadChats();
+        if (activeChatId) await loadMessages(activeChatId);
+        toast("Refreshed.", "info");
+      });
+      onClick("btnOpenChat", openWithWarehouse);
+      $("composer").addEventListener("submit", sendMessage);
+      $("messageBody").addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && !e.shiftKey) {
+          e.preventDefault();
+          $("composer").requestSubmit();
+        }
+      });
+      $("chatSearch").addEventListener("input", (e) => {
+        searchQ = e.target.value || "";
+        renderChatList();
+      });
+
+      sock = await connectSupportChatSocket((msg) => {
+        if (!msg || !msg.chat_id) return;
+        if (String(msg.chat_id) !== String(activeChatId)) {
+          const chat = chats.find((c) => String(c.id) === String(msg.chat_id));
+          if (chat) {
+            chat.last_message_at = msg.created_at;
+            chat.last_message_preview = (msg.body || "").slice(0, 80);
+            chats = [chat, ...chats.filter((c) => c.id !== chat.id)];
+            renderChatList();
+          }
+          return;
+        }
+        appendBubble(msg);
+      });
+      if (sock) {
+        setLive(sock.connected, sock.connected ? "Live" : "Reconnecting…");
+        sock.on("connect", () => {
+          setLive(true, "Live");
+          if (activeChatId) joinRoom(activeChatId);
+        });
+        sock.on("disconnect", () => setLive(false, "Offline"));
+      } else {
+        setLive(false, "Socket off");
+      }
+
+      await loadChats();
+
+      // On phones, stay on the conversation list unless a deep-link chat_id is present.
+      if (preferChatId && chats.some((c) => c.id === preferChatId)) {
+        await selectChat(preferChatId);
+      } else if (preferWarehouseId && customer) {
+        await openWithWarehouse();
+      } else if (!isPhone() && chats.length === 1) {
+        await selectChat(chats[0].id);
+      } else if (!isPhone() && chats.length > 0) {
+        await selectChat(chats[0].id);
+      } else {
+        showList();
+      }
+
+      window.addEventListener("resize", () => {
+        if (!isPhone()) {
+          layout.classList.add("show-list");
+          layout.classList.add("show-thread");
+        }
+      });
+    };
+  </script>
+  <script src="js/app.js?v=33"></script>
+</body>
+</html>

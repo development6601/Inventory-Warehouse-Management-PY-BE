@@ -2,7 +2,7 @@
 
 FastAPI backend for multi-warehouse inventory: users/roles, warehouses, products, stock movements, low-stock alerts, reports, plus customer commerce (cart, orders, Stripe Checkout).
 
-**Status:** Modules **1–7 complete**. Customer commerce (store / multi-warehouse carts / orders / Stripe Test + soft holds) **complete**. Warehouse fulfilment (`PAID → PREPARING → OUT_FOR_DELIVERY → DELIVERED`) **complete**. Customer↔warehouse support chat is the **next** requirement.
+**Status:** Modules **1–7 complete**. Customer commerce (store / multi-warehouse carts / orders / Stripe Test + soft holds) **complete**. Warehouse fulfilment (`PAID → PREPARING → OUT_FOR_DELIVERY → DELIVERED`) **complete**. Customer↔warehouse support chat (REST + Socket.IO + UI) **complete**.
 
 ## Stack
 
@@ -65,10 +65,10 @@ FastAPI backend for multi-warehouse inventory: users/roles, warehouses, products
 - Low when `current_stock <= minimum_stock_threshold` (same rule as inventory `is_low_stock`)
 - One ACTIVE alert per product × warehouse
 - **Notifications inbox:** `GET /api/v1/notifications`, mark one / mark all read
-- Events: `STOCK_IN` / `STOCK_OUT` / `STOCK_ADJUST` / `STOCK_TRANSFER` (Admin only by default) + `LOW_STOCK` (Admin + Manager of that warehouse) + `ORDER_STATUS` (Customer) + `ORDER_NEW` (Admin + Manager/Staff of that warehouse when order becomes PAID)
-- Realtime push via Socket.IO (`notification_created`) after DB commit; offline catch-up via REST
+- Events: `STOCK_IN` / `STOCK_OUT` / `STOCK_ADJUST` / `STOCK_TRANSFER` (Admin only by default) + `LOW_STOCK` (Admin + Manager of that warehouse) + `ORDER_STATUS` (Customer) + `ORDER_NEW` (Admin + Manager/Staff of that warehouse when order becomes PAID) + `SUPPORT_CHAT_NEW` (Admin + Manager/Staff of chat warehouse; one open waiting row per chat, cleared when staff replies) + `SUPPORT_MESSAGE` (Customer on staff reply)
+- Realtime push via Socket.IO (`notification_created` / `notification_updated`) after DB commit; offline catch-up via REST
 - Run with sockets: `uvicorn app.main:socket_app --reload`
-- Staff/Customer get an inbox for order alerts (seeded `notification.list` + receive perms)
+- Staff/Customer get an inbox for order + support alerts (seeded `notification.list` + receive perms)
 
 ### Module 7 — Reports & Analytics
 - On-demand Admin APIs (no report save table)
@@ -103,8 +103,9 @@ Single-company. No `companies` table. Units are code constants. Reports are quer
 | customers, carts, cart_items | commerce | shopper profile + DB cart |
 | orders, order_items, order_hold_lines | commerce | orders + soft holds |
 | payments, payment_refunds, stripe_webhook_events | commerce | Stripe money + webhook idempotency |
+| **support_chats**, **support_messages** | support | one thread per customer × warehouse; human chat |
 
-Not created: `companies`, `units_of_measure`, `warehouse_product_thresholds`, report-save tables, chat tables (next phase).
+Not created: `companies`, `units_of_measure`, `warehouse_product_thresholds`, report-save tables.
 
 ## Permissions matrix
 
@@ -159,11 +160,32 @@ Seed source: `app/db/seed_data.py`. **Y** = has permission · **—** = no.
 | order.prepare / dispatch / deliver | Y | Y† | Y† | — |
 | payment.view_own | Y | — | — | Y |
 | payment.view_any / refund | Y | —* | —* | — |
+| support.chat.own | Y | — | — | Y |
+| support.chat.warehouse | Y | Y† | Y† | — |
+| notification.receive.support_chat_new | Y | Y† | Y† | — |
+| notification.receive.support_message | Y | — | — | Y |
 
 \* Manager/Staff customer/payment extras only if Admin assigns them.  
-† Order list/view/fulfilment for Manager/Staff is **own warehouse only** (Admin: all).
+† Order list/view/fulfilment, support chat, and support waiting alerts for Manager/Staff are **own warehouse only** (Admin: all).
 
-**Notes:** Manager/Staff warehouse, stock, alerts, history, and order fulfilment are warehouse-scoped (own warehouse only). Staff has no `warehouse.list` (use `/users/me` + `warehouse.view`). Staff cannot mutate stock or see the alert inbox (`is_low_stock` on inventory). Category/product writes for Manager are company-wide (shared catalog). `category.status` and `product.delete` stay Admin-only. Reports are Admin-only. `permission.manage` gates role-permission admin APIs. Customers cannot access inventory/admin APIs.
+**Notes:** Manager/Staff warehouse, stock, alerts, history, order fulfilment, and support chat are warehouse-scoped (own warehouse only). Staff has no `warehouse.list` (use `/users/me` + `warehouse.view`). Staff cannot mutate stock or see the alert inbox (`is_low_stock` on inventory). Category/product writes for Manager are company-wide (shared catalog). `category.status` and `product.delete` stay Admin-only. Reports are Admin-only. `permission.manage` gates role-permission admin APIs. Customers cannot access inventory/admin APIs.
+
+### Support chat (customer ↔ warehouse)
+
+Human Socket.IO + REST chat. One private thread per customer × warehouse.
+
+| Method | Path | Who |
+|--------|------|-----|
+| `POST` | `/api/v1/support/chats/open` | Customer — open/reuse chat with a warehouse |
+| `GET` | `/api/v1/support/chats` | Customer: own threads · Staff/Manager: own warehouse · Admin: all |
+| `GET` | `/api/v1/support/chats/{id}` | Participants only (cross-warehouse → 404) |
+| `GET`/`POST` | `/api/v1/support/chats/{id}/messages` | History / send (also emits `support_message`) |
+
+Socket.IO (same JWT as notifications): `support_join` / `support_leave` / `support_send`; event `support_message` to room `support_chat:<id>`.
+
+Notifications: customer message → upsert unread `SUPPORT_CHAT_NEW` for that warehouse (+ Admin); staff reply → mark those read and create customer `SUPPORT_MESSAGE`. Deep-link opens `/ui/support-chat.html?chat_id=…`.
+
+UI source of truth: `/ui/support-chat.html` (`frontend/`, local). GitHub-visible copy: `/static/support-chat.html` (+ Stripe redirect pages only under `static/` — not a second full app).
 
 ### Role permission APIs (Admin, `permission.manage`)
 
@@ -198,22 +220,23 @@ app/
   models/          # SQLAlchemy tables
   schemas/         # request/response validation
   services/        # business logic
-  realtime/        # Socket.IO (notifications; chat next)
+  realtime/        # Socket.IO (notifications + support chat)
   scripts/seed.py  # seed RBAC + sample data + alert backfill
 alembic/           # migrations
-static/            # committed checkout redirect pages served by the API
+static/            # Stripe redirects + committed support-chat copy (not the full UI)
 scripts/           # hold TTL / refund helpers; local stripe listen
 tests/             # API e2e against live DB
 ```
 
-### Checkout pages on the API host (`static/`)
+### Pages on the API host (`static/`)
 
-These files are committed and mounted at `/static` by FastAPI (also on Render):
+Committed and mounted at `/static` by FastAPI (also on Render). Full app UI lives in local `frontend/` → `/ui/` (gitignored).
 
 | Path | Purpose |
 |------|---------|
 | `/static/order-success.html` | Stripe success redirect |
 | `/static/order-cancel.html` | Stripe cancel redirect |
+| `/static/support-chat.html` | GitHub-visible support chat copy (use `/ui/support-chat.html` locally) |
 
 Set Render:
 

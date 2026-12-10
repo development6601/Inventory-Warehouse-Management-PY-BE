@@ -283,6 +283,30 @@ PERMISSIONS: list[dict[str, str]] = [
         "description": "Receive new paid-order alerts for own warehouse",
     },
     {
+        "name": "notification.receive.support_chat_new",
+        "module": "notification",
+        "action": "receive_support_chat_new",
+        "description": "Receive support waiting alerts for own warehouse (Admin: any)",
+    },
+    {
+        "name": "notification.receive.support_message",
+        "module": "notification",
+        "action": "receive_support_message",
+        "description": "Receive support reply notifications for own chats (customers)",
+    },
+    {
+        "name": "support.chat.own",
+        "module": "support",
+        "action": "chat_own",
+        "description": "Open and message own customer↔warehouse support chats",
+    },
+    {
+        "name": "support.chat.warehouse",
+        "module": "support",
+        "action": "chat_warehouse",
+        "description": "List and reply to support chats for own warehouse (Admin: any)",
+    },
+    {
         "name": "report.summary",
         "module": "report",
         "action": "summary",
@@ -462,12 +486,14 @@ ROLE_PERMISSION_MAP: dict[str, list[str]] = {
         "notification.list",
         "notification.receive.low_stock",
         "notification.receive.order_new",
+        "notification.receive.support_chat_new",
         # Warehouse-scoped order fulfilment (own warehouse only in services).
         "order.list_all",
         "order.view_any",
         "order.prepare",
         "order.dispatch",
         "order.deliver",
+        "support.chat.warehouse",
     ],
     RoleCode.STAFF: [
         "user.view",
@@ -486,12 +512,14 @@ ROLE_PERMISSION_MAP: dict[str, list[str]] = {
         # Inbox for new paid orders at their warehouse.
         "notification.list",
         "notification.receive.order_new",
+        "notification.receive.support_chat_new",
         # Warehouse-scoped order fulfilment (own warehouse only in services).
         "order.list_all",
         "order.view_any",
         "order.prepare",
         "order.dispatch",
         "order.deliver",
+        "support.chat.warehouse",
     ],
     RoleCode.CUSTOMER: [
         "store.catalog.view",
@@ -502,6 +530,8 @@ ROLE_PERMISSION_MAP: dict[str, list[str]] = {
         "payment.view_own",
         "notification.list",
         "notification.receive.order_status",
+        "notification.receive.support_message",
+        "support.chat.own",
     ],
 }
 

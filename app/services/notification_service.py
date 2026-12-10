@@ -1,10 +1,12 @@
 """Notification inbox: create per-recipient rows, list, mark read, resolve recipients.
 
 Recipients (seed defaults):
-  STOCK_*       → Admin (receive.stock_*)
-  LOW_STOCK     → Admin + Manager of that warehouse
-  ORDER_STATUS  → Customer (targeted owner row; receive.order_status)
-  ORDER_NEW     → Admin + Manager/Staff of the order warehouse (receive.order_new)
+  STOCK_*            → Admin (receive.stock_*)
+  LOW_STOCK          → Admin + Manager of that warehouse
+  ORDER_STATUS       → Customer (targeted owner row; receive.order_status)
+  ORDER_NEW          → Admin + Manager/Staff of the order warehouse (receive.order_new)
+  SUPPORT_CHAT_NEW   → Admin + Manager/Staff of the chat warehouse (upsert one open row)
+  SUPPORT_MESSAGE    → Customer who owns the chat (staff reply ping)
 Emit Socket.IO only after the caller commits (see emit helpers in realtime).
 """
 
@@ -410,6 +412,164 @@ def notify_new_paid_order(
         warehouse_id=warehouse_id,
         payload=payload,
     )
+
+
+def _support_preview(body: str, limit: int = 100) -> str:
+    text = " ".join((body or "").split())
+    if len(text) <= limit:
+        return text
+    return text[: limit - 1] + "…"
+
+
+def _open_support_chat_new_rows(
+    db: Session,
+    *,
+    chat_id: UUID,
+    recipient_user_id: UUID | None = None,
+) -> list[Notification]:
+    """Unread SUPPORT_CHAT_NEW rows for this chat (optionally one recipient)."""
+    filters = [
+        Notification.event_type == NotificationEventType.SUPPORT_CHAT_NEW,
+        Notification.is_read.is_(False),
+        Notification.payload_json.contains({"chat_id": str(chat_id)}),
+    ]
+    if recipient_user_id is not None:
+        filters.append(Notification.recipient_user_id == recipient_user_id)
+    return list(db.scalars(select(Notification).where(*filters)).all())
+
+
+def notify_support_customer_message(
+    db: Session,
+    *,
+    chat_id: UUID,
+    warehouse_id: UUID,
+    warehouse_code: str,
+    customer_name: str,
+    body: str,
+) -> tuple[list[Notification], list[Notification]]:
+    """Upsert one open SUPPORT_CHAT_NEW per staff recipient for this chat.
+
+    Returns (created, updated). Caller commits then emits created / updated.
+    """
+    preview = _support_preview(body)
+    title = f"Support waiting · {warehouse_code}"
+    message = f"{customer_name}: {preview}"
+    payload = _compact_payload(
+        {
+            "chat_id": str(chat_id),
+            "preview": preview,
+            "customer_name": customer_name,
+            "target": {
+                "screen": "support_chat",
+                "chat_id": str(chat_id),
+            },
+        }
+    )
+
+    recipient_ids = resolve_recipient_ids(
+        db,
+        event_type=NotificationEventType.SUPPORT_CHAT_NEW,
+        warehouse_ids=[warehouse_id],
+    )
+    created: list[Notification] = []
+    updated: list[Notification] = []
+    for uid in recipient_ids:
+        open_rows = _open_support_chat_new_rows(
+            db, chat_id=chat_id, recipient_user_id=uid
+        )
+        if open_rows:
+            row = open_rows[0]
+            row.title = title
+            row.message = message
+            row.payload_json = payload
+            row.is_read = False
+            flag_modified(row, "payload_json")
+            # Bump updated_at so inbox sorts by latest customer activity.
+            row.updated_at = utc_now()
+            db.add(row)
+            updated.append(row)
+            continue
+        row = Notification(
+            recipient_user_id=uid,
+            event_type=NotificationEventType.SUPPORT_CHAT_NEW,
+            title=title,
+            message=message,
+            payload_json=payload,
+            warehouse_id=warehouse_id,
+            product_id=None,
+            is_read=False,
+        )
+        db.add(row)
+        created.append(row)
+
+    db.flush()
+    return created, updated
+
+
+def notify_support_staff_reply(
+    db: Session,
+    *,
+    chat_id: UUID,
+    warehouse_id: UUID,
+    warehouse_code: str,
+    customer_user_id: UUID,
+    staff_name: str,
+    body: str,
+) -> tuple[list[Notification], list[Notification]]:
+    """Create customer SUPPORT_MESSAGE and mark open staff SUPPORT_CHAT_NEW read.
+
+    Returns (created, updated). Caller commits then emits.
+    """
+    from app.core.deps import get_user_permission_names
+    from app.models import User
+
+    preview = _support_preview(body)
+    created: list[Notification] = []
+    updated: list[Notification] = []
+
+    # Clear waiting alerts for this chat (all recipients).
+    for row in _open_support_chat_new_rows(db, chat_id=chat_id):
+        row.is_read = True
+        db.add(row)
+        updated.append(row)
+
+    user = db.get(User, customer_user_id)
+    if user is None or not user.is_active:
+        db.flush()
+        return created, updated
+    perm = NotificationEventType.RECEIVE_PERMISSION[
+        NotificationEventType.SUPPORT_MESSAGE
+    ]
+    if perm not in get_user_permission_names(db, user.role_id):
+        db.flush()
+        return created, updated
+
+    title = f"Support reply · {warehouse_code}"
+    message = f"{staff_name}: {preview}"
+    payload = _compact_payload(
+        {
+            "chat_id": str(chat_id),
+            "preview": preview,
+            "target": {
+                "screen": "support_chat",
+                "chat_id": str(chat_id),
+            },
+        }
+    )
+    row = Notification(
+        recipient_user_id=customer_user_id,
+        event_type=NotificationEventType.SUPPORT_MESSAGE,
+        title=title,
+        message=message,
+        payload_json=payload,
+        warehouse_id=warehouse_id,
+        product_id=None,
+        is_read=False,
+    )
+    db.add(row)
+    created.append(row)
+    db.flush()
+    return created, updated
 
 
 def _open_low_stock_rows(
