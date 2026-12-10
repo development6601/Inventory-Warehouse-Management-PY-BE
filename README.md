@@ -1,8 +1,8 @@
 # Inventory & Warehouse Management API
 
-FastAPI backend for multi-warehouse inventory: users/roles, warehouses, products, stock movements, low-stock alerts, and reports.
+FastAPI backend for multi-warehouse inventory: users/roles, warehouses, products, stock movements, low-stock alerts, reports, plus customer commerce (cart, orders, Stripe Checkout).
 
-**Status: Modules 1–7 complete** (PDF project scope — FastAPI backend).
+**Status:** Modules **1–7 complete**. Customer commerce (store / multi-warehouse carts / orders / Stripe Test + soft holds) **complete**. Warehouse fulfilment (`PAID → PREPARING → OUT_FOR_DELIVERY → DELIVERED`) **complete**. Customer↔warehouse support chat is the **next** requirement.
 
 ## Stack
 
@@ -65,10 +65,10 @@ FastAPI backend for multi-warehouse inventory: users/roles, warehouses, products
 - Low when `current_stock <= minimum_stock_threshold` (same rule as inventory `is_low_stock`)
 - One ACTIVE alert per product × warehouse
 - **Notifications inbox:** `GET /api/v1/notifications`, mark one / mark all read
-- Events: `STOCK_IN` / `STOCK_OUT` / `STOCK_ADJUST` / `STOCK_TRANSFER` (Admin only by default) + `LOW_STOCK` (Admin + Manager of that warehouse)
+- Events: `STOCK_IN` / `STOCK_OUT` / `STOCK_ADJUST` / `STOCK_TRANSFER` (Admin only by default) + `LOW_STOCK` (Admin + Manager of that warehouse) + `ORDER_STATUS` (Customer) + `ORDER_NEW` (Admin + Manager/Staff of that warehouse when order becomes PAID)
 - Realtime push via Socket.IO (`notification_created`) after DB commit; offline catch-up via REST
 - Run with sockets: `uvicorn app.main:socket_app --reload`
-- Staff: no inbox unless Admin grants receive permissions later
+- Staff/Customer get an inbox for order alerts (seeded `notification.list` + receive perms)
 
 ### Module 7 — Reports & Analytics
 - On-demand Admin APIs (no report save table)
@@ -100,56 +100,70 @@ Single-company. No `companies` table. Units are code constants. Reports are quer
 | inventory_transactions | 5 | immutable history |
 | **stock_alerts** | **6** | ACTIVE / RESOLVED |
 | **notifications** | **6** | per-recipient inbox |
+| customers, carts, cart_items | commerce | shopper profile + DB cart |
+| orders, order_items, order_hold_lines | commerce | orders + soft holds |
+| payments, payment_refunds, stripe_webhook_events | commerce | Stripe money + webhook idempotency |
 
-Not created: `companies`, `units_of_measure`, `warehouse_product_thresholds`, report-save tables.
+Not created: `companies`, `units_of_measure`, `warehouse_product_thresholds`, report-save tables, chat tables (next phase).
 
 ## Permissions matrix
 
 Seed source: `app/db/seed_data.py`. **Y** = has permission · **—** = no.
 
-| Permission | Admin | Manager | Staff |
-|------------|:-----:|:-------:|:-----:|
-| user.create | Y | — | — |
-| user.list | Y | — | — |
-| user.view | Y | Y | Y |
-| user.update | Y | — | — |
-| user.activate | Y | — | — |
-| warehouse.create | Y | — | — |
-| warehouse.list | Y | Y | — |
-| warehouse.view | Y | Y | Y |
-| warehouse.update | Y | — | — |
-| warehouse.status | Y | — | — |
-| warehouse.list_users | Y | Y | — |
-| category.create | Y | Y | — |
-| category.list | Y | Y | Y |
-| category.view | Y | Y | Y |
-| category.update | Y | Y | — |
-| category.status | Y | — | — |
-| product.create | Y | Y | — |
-| product.list | Y | Y | Y |
-| product.view | Y | Y | Y |
-| product.update | Y | Y | — |
-| product.status | Y | Y | — |
-| product.delete | Y | — | — |
-| unit.list | Y | Y | Y |
-| inventory.list | Y | Y | Y |
-| inventory.view | Y | Y | Y |
-| inventory.stock_in | Y | Y | — |
-| inventory.stock_out | Y | Y | — |
-| inventory.adjust | Y | Y | — |
-| inventory.transfer | Y | Y | — |
-| transaction.list | Y | Y | Y |
-| transaction.view | Y | Y | Y |
-| alert.list | Y | Y | — |
-| alert.view | Y | Y | — |
-| report.summary | Y | — | — |
-| report.valuation | Y | — | — |
-| report.low_stock | Y | — | — |
-| report.warehouse_stock | Y | — | — |
-| report.movements | Y | — | — |
-| permission.manage | Y | — | — |
+| Permission | Admin | Manager | Staff | Customer |
+|------------|:-----:|:-------:|:-----:|:--------:|
+| user.create | Y | — | — | — |
+| user.list | Y | — | — | — |
+| user.view | Y | Y | Y | — |
+| user.update | Y | — | — | — |
+| user.activate | Y | — | — | — |
+| warehouse.create | Y | — | — | — |
+| warehouse.list | Y | Y | — | — |
+| warehouse.view | Y | Y | Y | — |
+| warehouse.update | Y | — | — | — |
+| warehouse.status | Y | — | — | — |
+| warehouse.list_users | Y | Y | — | — |
+| category.create | Y | Y | — | — |
+| category.list | Y | Y | Y | — |
+| category.view | Y | Y | Y | — |
+| category.update | Y | Y | — | — |
+| category.status | Y | — | — | — |
+| product.create | Y | Y | — | — |
+| product.list | Y | Y | Y | — |
+| product.view | Y | Y | Y | — |
+| product.update | Y | Y | — | — |
+| product.status | Y | Y | — | — |
+| product.delete | Y | — | — | — |
+| unit.list | Y | Y | Y | — |
+| inventory.list | Y | Y | Y | — |
+| inventory.view | Y | Y | Y | — |
+| inventory.stock_in | Y | Y | — | — |
+| inventory.stock_out | Y | Y | — | — |
+| inventory.adjust | Y | Y | — | — |
+| inventory.transfer | Y | Y | — | — |
+| transaction.list | Y | Y | Y | — |
+| transaction.view | Y | Y | Y | — |
+| alert.list | Y | Y | — | — |
+| alert.view | Y | Y | — | — |
+| report.summary | Y | — | — | — |
+| report.valuation | Y | — | — | — |
+| report.low_stock | Y | — | — | — |
+| report.warehouse_stock | Y | — | — | — |
+| report.movements | Y | — | — | — |
+| permission.manage | Y | — | — | — |
+| customer.create / list / view / update / activate | Y | —* | —* | — |
+| store.catalog.view | Y | — | — | Y |
+| cart.manage | Y | — | — | Y |
+| order.create / view_own / cancel_own | Y | — | — | Y |
+| order.list_all / view_any | Y | Y† | Y† | — |
+| order.prepare / dispatch / deliver | Y | Y† | Y† | — |
+| payment.view_own | Y | — | — | Y |
+| payment.view_any / refund | Y | —* | —* | — |
 
-**Notes:** Manager/Staff warehouse, stock, alerts, and history are warehouse-scoped (own warehouse only). Staff has no `warehouse.list` (use `/users/me` + `warehouse.view`). Staff cannot mutate stock or see the alert inbox (`is_low_stock` on inventory). Category/product writes for Manager are company-wide (shared catalog). `category.status` and `product.delete` stay Admin-only. Reports are Admin-only. `permission.manage` gates role-permission admin APIs.
+\* Manager/Staff customer/payment extras only if Admin assigns them.  
+† Order list/view/fulfilment for Manager/Staff is **own warehouse only** (Admin: all).
+
+**Notes:** Manager/Staff warehouse, stock, alerts, history, and order fulfilment are warehouse-scoped (own warehouse only). Staff has no `warehouse.list` (use `/users/me` + `warehouse.view`). Staff cannot mutate stock or see the alert inbox (`is_low_stock` on inventory). Category/product writes for Manager are company-wide (shared catalog). `category.status` and `product.delete` stay Admin-only. Reports are Admin-only. `permission.manage` gates role-permission admin APIs. Customers cannot access inventory/admin APIs.
 
 ### Role permission APIs (Admin, `permission.manage`)
 
@@ -177,17 +191,34 @@ Flow:
 
 ```text
 app/
-  api/v1/          # HTTP routes (incl. stock_alerts, reports)
+  api/v1/          # HTTP routes (auth → reports + commerce)
   core/            # config, security, deps
   database/        # engine + session
   db/seed_data.py  # RBAC + sample catalog
   models/          # SQLAlchemy tables
   schemas/         # request/response validation
-  services/        # business logic (alert sync + reports)
+  services/        # business logic
+  realtime/        # Socket.IO (notifications; chat next)
   scripts/seed.py  # seed RBAC + sample data + alert backfill
-alembic/           # migrations (head includes stock_alerts)
+alembic/           # migrations
+static/            # committed checkout redirect pages served by the API
+scripts/           # hold TTL / refund helpers; local stripe listen
 tests/             # API e2e against live DB
 ```
+
+### Checkout pages on the API host (`static/`)
+
+These files are committed and mounted at `/static` by FastAPI (also on Render):
+
+| Path | Purpose |
+|------|---------|
+| `/static/order-success.html` | Stripe success redirect |
+| `/static/order-cancel.html` | Stripe cancel redirect |
+
+Set Render:
+
+- `STRIPE_SUCCESS_URL=https://inventory-warehouse-api.onrender.com/static/order-success.html?session_id={CHECKOUT_SESSION_ID}`
+- `STRIPE_CANCEL_URL=https://inventory-warehouse-api.onrender.com/static/order-cancel.html`
 
 ## Setup
 
@@ -216,7 +247,7 @@ uvicorn app.main:socket_app --reload
 
 - Swagger: http://127.0.0.1:8000/docs  
 - Health: http://127.0.0.1:8000/health  
-- Customer UI (local): http://127.0.0.1:8000/ui/store.html  
+- Checkout pages: http://127.0.0.1:8000/static/order-success.html  
 - Socket.IO: same host/port (use `socket_app` so realtime notifications work)  
 
 Admin: use an existing Admin account on the database (seed does not create users).
@@ -257,13 +288,35 @@ python scripts/process_needs_refund.py
 
 ### Stripe env
 
-Set on Render (and local `.env` for E2E): `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_SUCCESS_URL`, `STRIPE_CANCEL_URL`. Webhook path: `POST /api/v1/webhooks/stripe`.
+Set on Render (and local `.env` for E2E): `STRIPE_SECRET_KEY`, `STRIPE_PUBLISHABLE_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_SUCCESS_URL`, `STRIPE_CANCEL_URL`.
+
+- Webhook path: `POST /api/v1/webhooks/stripe`
+- Events: `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `checkout.session.expired`, `payment_intent.succeeded`, `payment_intent.payment_failed`
+- Local webhook forward: `scripts/stripe_listen_local.ps1` (uses `.env` secret key; copy printed `whsec_` into local `.env` only — Render uses its own Dashboard/`whsec_`)
+- Order `status=PAID` is business truth; payment `status=SUCCEEDED` is money truth. Success HTML redirect alone does not mark paid.
+
+### Order fulfilment statuses
+
+`PENDING_PAYMENT` → `PAID` → `PREPARING` → `OUT_FOR_DELIVERY` → `DELIVERED` (plus `CANCELLED` / `REFUNDED`).
+
+Staff/Manager (own warehouse) / Admin:
+
+- `POST /api/v1/orders/{id}/prepare`
+- `POST /api/v1/orders/{id}/dispatch`
+- `POST /api/v1/orders/{id}/deliver`
+
+Customers track via `GET /orders` / `GET /orders/{id}` and Socket.IO `order_status_updated`.
+
+Carts: one saved cart per customer × warehouse; switching warehouse does not clear other carts. Hard-deleting a customer cascades carts.
+
+### Next requirements (not built yet)
+
+1. Realtime customer↔warehouse support chat (Socket.IO) + chat UI + persisted messages
 
 ## Tests
 
 ```powershell
 pytest tests/test_api_e2e.py -q
-pytest tests/test_commerce_holds.py -q
 ```
 
-`test_commerce_holds.py` tags rows with `holdsmoke_*` / `TST-*` and deletes them in teardown (safe on shared Render Postgres). Full Stripe Checkout E2E still needs test keys.
+Tagged commerce hold tests may live under `tests/` when present; they must delete their own rows in teardown (safe on shared Render Postgres). Full Stripe Checkout E2E needs Test-mode keys + webhook secret.

@@ -25,7 +25,10 @@ class StoreWarehouseSelectResponse(BaseModel):
     cart_id: UUID
     warehouse: StoreWarehouseItem
     cart_cleared: bool = Field(
-        description="True when the warehouse changed and existing cart items were removed.",
+        description=(
+            "Always false for multi-warehouse carts (other warehouse carts are kept). "
+            "Retained for API compatibility."
+        ),
     )
     message: str
 

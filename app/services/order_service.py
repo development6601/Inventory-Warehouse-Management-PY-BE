@@ -186,6 +186,9 @@ def serialize_order(
         refund_reason=order.refund_reason,
         paid_at=order.paid_at,
         cancelled_at=order.cancelled_at,
+        prepared_at=order.prepared_at,
+        dispatched_at=order.dispatched_at,
+        delivered_at=order.delivered_at,
         stock_deducted=order.stock_deducted if include_internal else None,
         stock_deduct_error=order.stock_deduct_error if include_internal else None,
         items=[
@@ -453,7 +456,6 @@ def create_order(db: Session, current: CurrentUser) -> OrderCreateResponse:
                 _latest_payment(db, loaded.id),
                 include_internal=False,
             ),
-            payment_id=payment.id,
             checkout_url=checkout_url,
         )
 
@@ -489,7 +491,6 @@ def create_order(db: Session, current: CurrentUser) -> OrderCreateResponse:
             _latest_payment(db, loaded.id),
             include_internal=False,
         ),
-        payment_id=payment.id,
         checkout_url=checkout_url,
     )
 
@@ -518,6 +519,21 @@ def _scope_customer(
     return None
 
 
+def _staff_warehouse_scope_id(current: CurrentUser) -> UUID | None:
+    """Admin: None (all warehouses). Manager/Staff: must use assigned warehouse only."""
+    if current.is_admin:
+        return None
+    if current.warehouse_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                "You do not have enough credentials for warehouse orders yet. "
+                "Ask an Admin to assign you to a warehouse, then try again."
+            ),
+        )
+    return current.warehouse_id
+
+
 def list_orders(
     db: Session,
     current: CurrentUser,
@@ -543,23 +559,47 @@ def list_orders(
         # Shoppers only see their own orders (ignore staff-only filters).
         filters.append(Order.customer_id == customer.id)
     else:
+        # Manager/Staff: always locked to their warehouse (cannot browse others).
+        scoped_wh = _staff_warehouse_scope_id(current)
+        if scoped_wh is not None:
+            filters.append(Order.warehouse_id == scoped_wh)
+            if warehouse_id is not None and warehouse_id != scoped_wh:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="You can only list orders for your assigned warehouse.",
+                )
+            if warehouse_code and warehouse_code.strip():
+                wh = db.scalar(
+                    select(Warehouse).where(
+                        func.lower(Warehouse.warehouse_code)
+                        == warehouse_code.strip().lower()
+                    )
+                )
+                if wh is None or wh.id != scoped_wh:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="You can only list orders for your assigned warehouse.",
+                    )
+        else:
+            if warehouse_id is not None:
+                filters.append(Order.warehouse_id == warehouse_id)
+            if warehouse_code and warehouse_code.strip():
+                wh = db.scalar(
+                    select(Warehouse.id).where(
+                        func.lower(Warehouse.warehouse_code)
+                        == warehouse_code.strip().lower()
+                    )
+                )
+                if wh is None:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail=(
+                            f"Warehouse '{warehouse_code.strip().upper()}' not found."
+                        ),
+                    )
+                filters.append(Order.warehouse_id == wh)
         if customer_id is not None:
             filters.append(Order.customer_id == customer_id)
-        if warehouse_id is not None:
-            filters.append(Order.warehouse_id == warehouse_id)
-        if warehouse_code and warehouse_code.strip():
-            wh = db.scalar(
-                select(Warehouse.id).where(
-                    func.lower(Warehouse.warehouse_code)
-                    == warehouse_code.strip().lower()
-                )
-            )
-            if wh is None:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail=f"Warehouse '{warehouse_code.strip().upper()}' not found.",
-                )
-            filters.append(Order.warehouse_id == wh)
 
     if status_filter:
         if status_filter not in OrderStatus.ALL:
@@ -648,6 +688,13 @@ def get_order(db: Session, current: CurrentUser, order_id: UUID) -> OrderRespons
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Order not found.",
         )
+    if customer is None:
+        scoped_wh = _staff_warehouse_scope_id(current)
+        if scoped_wh is not None and order.warehouse_id != scoped_wh:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Order not found.",
+            )
     return serialize_order(
         order,
         _latest_payment(db, order.id),
@@ -703,7 +750,20 @@ def cancel_order(
     order.cancel_reason = payload.reason if payload else None
     order.cancelled_at = _now()
     db.add(order)
+
+    from app.realtime.socket import emit_notifications_after_commit
+    from app.services import notification_service
+
+    cancel_notifs = notification_service.notify_order_status(
+        db,
+        recipient_user_id=customer.user_id,
+        order_id=order.id,
+        order_number=order.order_number,
+        status=OrderStatus.CANCELLED,
+        warehouse_id=order.warehouse_id,
+    )
     db.commit()
+    emit_notifications_after_commit(cancel_notifs)
 
     for session_id in session_ids:
         stripe_service.expire_checkout_session(session_id)
@@ -834,7 +894,6 @@ def retry_payment(
             _latest_payment(db, loaded.id),
             include_internal=False,
         ),
-        payment_id=payment.id,
         checkout_url=checkout_url,
     )
 

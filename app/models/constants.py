@@ -13,21 +13,44 @@ class RoleName:
 
 
 class OrderStatus:
-    """Customer order lifecycle (business status)."""
+    """Customer order lifecycle (business status).
+
+    Happy path after checkout:
+    PENDING_PAYMENT → PAID → PREPARING → OUT_FOR_DELIVERY → DELIVERED
+    """
 
     PENDING_PAYMENT = "PENDING_PAYMENT"
     PAID = "PAID"
+    PREPARING = "PREPARING"
+    OUT_FOR_DELIVERY = "OUT_FOR_DELIVERY"
+    DELIVERED = "DELIVERED"
     CANCELLED = "CANCELLED"
     REFUNDED = "REFUNDED"
-    FULFILLED = "FULFILLED"
 
     ALL: tuple[str, ...] = (
         PENDING_PAYMENT,
         PAID,
+        PREPARING,
+        OUT_FOR_DELIVERY,
+        DELIVERED,
         CANCELLED,
         REFUNDED,
-        FULFILLED,
     )
+
+    # After money succeeds — stock OUT may run / already ran.
+    POST_PAYMENT: tuple[str, ...] = (
+        PAID,
+        PREPARING,
+        OUT_FOR_DELIVERY,
+        DELIVERED,
+    )
+
+    # Warehouse staff may only move forward one step at a time.
+    WAREHOUSE_TRANSITIONS: dict[str, str] = {
+        PAID: PREPARING,
+        PREPARING: OUT_FOR_DELIVERY,
+        OUT_FOR_DELIVERY: DELIVERED,
+    }
 
 
 class PaymentStatus:
@@ -128,6 +151,10 @@ class NotificationEventType:
     STOCK_ADJUST = "STOCK_ADJUST"
     STOCK_TRANSFER = "STOCK_TRANSFER"
     LOW_STOCK = "LOW_STOCK"
+    # Customer: own order moved (PAID / PREPARING / OUT_FOR_DELIVERY / DELIVERED / …).
+    ORDER_STATUS = "ORDER_STATUS"
+    # Warehouse staff: paid order ready to prepare.
+    ORDER_NEW = "ORDER_NEW"
 
     ALL: tuple[str, ...] = (
         STOCK_IN,
@@ -135,6 +162,8 @@ class NotificationEventType:
         STOCK_ADJUST,
         STOCK_TRANSFER,
         LOW_STOCK,
+        ORDER_STATUS,
+        ORDER_NEW,
     )
 
     # Permission name suffix after notification.receive.
@@ -144,6 +173,8 @@ class NotificationEventType:
         STOCK_ADJUST: "notification.receive.stock_adjust",
         STOCK_TRANSFER: "notification.receive.stock_transfer",
         LOW_STOCK: "notification.receive.low_stock",
+        ORDER_STATUS: "notification.receive.order_status",
+        ORDER_NEW: "notification.receive.order_new",
     }
 
 

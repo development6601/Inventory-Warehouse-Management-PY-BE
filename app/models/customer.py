@@ -39,6 +39,13 @@ class Customer(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         nullable=True,
         unique=True,
     )
+    # Which warehouse cart GET /cart and checkout use (other WH carts stay saved).
+    active_warehouse_id: Mapped[UUID | None] = mapped_column(
+        Uuid,
+        ForeignKey("warehouses.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     is_active: Mapped[bool] = mapped_column(
         Boolean,
         nullable=False,

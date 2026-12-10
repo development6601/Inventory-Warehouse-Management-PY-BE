@@ -3,22 +3,26 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Payment received</title>
+  <title>Payment received · Inventory Works</title>
   <style>
+    :root { --ink: #1c1917; --muted: #57534e; --bg: #f3efe6; --line: #d6d3d1; }
     body { font-family: Georgia, "Times New Roman", serif; margin: 0; min-height: 100vh;
-      display: grid; place-items: center; background: #f3efe6; color: #1c1917; }
-    main { max-width: 32rem; padding: 2rem; }
+      display: grid; place-items: center; background: var(--bg); color: var(--ink); }
+    main { max-width: 34rem; padding: 2rem; }
     h1 { font-size: 1.75rem; margin: 0 0 0.75rem; }
-    p { line-height: 1.5; margin: 0 0 0.75rem; color: #44403c; }
-    code { font-size: 0.85rem; word-break: break-all; }
+    p { line-height: 1.55; margin: 0 0 0.75rem; color: var(--muted); }
+    code { font-family: ui-monospace, Consolas, monospace; font-size: 0.85rem; word-break: break-all;
+      background: #fff; border: 1px solid var(--line); padding: 0.15rem 0.35rem; }
+    .note { margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--line); font-size: 0.95rem; }
   </style>
 </head>
 <body>
   <main>
     <h1>Payment received</h1>
-    <p>Stripe redirected you here after Checkout. Final order status still comes from the API webhook.</p>
+    <p>Stripe redirected you here after Checkout. Final order status still comes from the API webhook — refresh your orders list until status is <strong>PAID</strong>.</p>
     <p>Order id: <code id="order">…</code></p>
     <p>Session id: <code id="session">…</code></p>
+    <p class="note">API check: <code>GET /api/v1/orders/{order_id}</code> → <code>status: PAID</code>, payment <code>SUCCEEDED</code>.</p>
   </main>
   <script>
     const q = new URLSearchParams(location.search);

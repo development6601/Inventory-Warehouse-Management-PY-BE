@@ -58,6 +58,19 @@ class Order(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         DateTime(timezone=True),
         nullable=True,
     )
+    # Warehouse fulfilment timeline (set by prepare / dispatch / deliver APIs).
+    prepared_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    dispatched_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    delivered_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
     stock_deducted: Mapped[bool] = mapped_column(
         Boolean,
         nullable=False,

@@ -391,13 +391,15 @@ def _apply_payment_success(
         db.add(payment)
         return created, updated
 
+    became_paid = False
     if order.status == OrderStatus.PENDING_PAYMENT:
         order.status = OrderStatus.PAID
         order.paid_at = paid_at
         db.add(order)
         db.flush()
+        became_paid = True
 
-    if order.status in (OrderStatus.PAID, OrderStatus.FULFILLED):
+    if order.status in OrderStatus.POST_PAYMENT:
         customer = db.get(Customer, order.customer_id)
         assert customer is not None
         created, updated = order_fulfillment_service.deduct_stock_for_paid_order(
@@ -405,6 +407,35 @@ def _apply_payment_success(
             order,
             customer,
         )
+        # First transition to PAID: notify customer + warehouse staff to prepare.
+        if became_paid:
+            from app.models import Warehouse
+            from app.services import notification_service
+
+            wh = db.get(Warehouse, order.warehouse_id)
+            wh_code = wh.warehouse_code if wh is not None else "WH"
+            created.extend(
+                notification_service.notify_order_status(
+                    db,
+                    recipient_user_id=customer.user_id,
+                    order_id=order.id,
+                    order_number=order.order_number,
+                    status=OrderStatus.PAID,
+                    warehouse_id=order.warehouse_id,
+                    warehouse_code=wh_code,
+                )
+            )
+            created.extend(
+                notification_service.notify_new_paid_order(
+                    db,
+                    order_id=order.id,
+                    order_number=order.order_number,
+                    warehouse_id=order.warehouse_id,
+                    warehouse_code=wh_code,
+                    total=order.total,
+                    currency=order.currency,
+                )
+            )
     return created, updated
 
 

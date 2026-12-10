@@ -271,6 +271,18 @@ PERMISSIONS: list[dict[str, str]] = [
         "description": "Receive low-stock notifications",
     },
     {
+        "name": "notification.receive.order_status",
+        "module": "notification",
+        "action": "receive_order_status",
+        "description": "Receive own order status change notifications (customers)",
+    },
+    {
+        "name": "notification.receive.order_new",
+        "module": "notification",
+        "action": "receive_order_new",
+        "description": "Receive new paid-order alerts for own warehouse",
+    },
+    {
         "name": "report.summary",
         "module": "report",
         "action": "summary",
@@ -378,7 +390,25 @@ PERMISSIONS: list[dict[str, str]] = [
         "name": "order.view_any",
         "module": "order",
         "action": "view_any",
-        "description": "View any customer order",
+        "description": "View any customer order (warehouse-scoped for Manager/Staff)",
+    },
+    {
+        "name": "order.prepare",
+        "module": "order",
+        "action": "prepare",
+        "description": "Mark paid order as PREPARING (own warehouse)",
+    },
+    {
+        "name": "order.dispatch",
+        "module": "order",
+        "action": "dispatch",
+        "description": "Mark preparing order as OUT_FOR_DELIVERY (own warehouse)",
+    },
+    {
+        "name": "order.deliver",
+        "module": "order",
+        "action": "deliver",
+        "description": "Mark out-for-delivery order as DELIVERED (own warehouse)",
     },
     {
         "name": "payment.view_own",
@@ -431,6 +461,13 @@ ROLE_PERMISSION_MAP: dict[str, list[str]] = {
         # Inbox + LOW_STOCK only (STOCK_* receive stays Admin-only until Admin grants).
         "notification.list",
         "notification.receive.low_stock",
+        "notification.receive.order_new",
+        # Warehouse-scoped order fulfilment (own warehouse only in services).
+        "order.list_all",
+        "order.view_any",
+        "order.prepare",
+        "order.dispatch",
+        "order.deliver",
     ],
     RoleCode.STAFF: [
         "user.view",
@@ -446,6 +483,15 @@ ROLE_PERMISSION_MAP: dict[str, list[str]] = {
         "inventory.view",
         "transaction.list",
         "transaction.view",
+        # Inbox for new paid orders at their warehouse.
+        "notification.list",
+        "notification.receive.order_new",
+        # Warehouse-scoped order fulfilment (own warehouse only in services).
+        "order.list_all",
+        "order.view_any",
+        "order.prepare",
+        "order.dispatch",
+        "order.deliver",
     ],
     RoleCode.CUSTOMER: [
         "store.catalog.view",
@@ -454,6 +500,8 @@ ROLE_PERMISSION_MAP: dict[str, list[str]] = {
         "order.view_own",
         "order.cancel_own",
         "payment.view_own",
+        "notification.list",
+        "notification.receive.order_status",
     ],
 }
 

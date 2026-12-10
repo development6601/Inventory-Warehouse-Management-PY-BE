@@ -6,7 +6,12 @@ from uuid import UUID
 from fastapi import APIRouter, Body, Depends, Query
 from sqlalchemy.orm import Session
 
-from app.core.deps import CurrentUser, get_current_user, require_customer_permission
+from app.core.deps import (
+    CurrentUser,
+    get_current_user,
+    require_customer_permission,
+    require_permission,
+)
 from app.database.connection import get_db
 from app.schemas.orders import (
     OrderCancelRequest,
@@ -14,7 +19,7 @@ from app.schemas.orders import (
     OrderListResponse,
     OrderResponse,
 )
-from app.services import order_service
+from app.services import order_service, order_workflow_service
 
 router = APIRouter(prefix="/orders", tags=["Orders"])
 
@@ -120,3 +125,51 @@ def retry_payment(
     current: Annotated[CurrentUser, Depends(require_customer_permission("order.create"))],
 ):
     return order_service.retry_payment(db, current, order_id)
+
+
+@router.post(
+    "/{order_id}/prepare",
+    response_model=OrderResponse,
+    summary="Start preparing a paid order",
+    description=(
+        "PAID → PREPARING. Manager/Staff: own warehouse only. Admin: any warehouse."
+    ),
+)
+def prepare_order(
+    order_id: UUID,
+    db: Annotated[Session, Depends(get_db)],
+    current: Annotated[CurrentUser, Depends(require_permission("order.prepare"))],
+):
+    return order_workflow_service.prepare_order(db, current, order_id)
+
+
+@router.post(
+    "/{order_id}/dispatch",
+    response_model=OrderResponse,
+    summary="Dispatch order for delivery",
+    description=(
+        "PREPARING → OUT_FOR_DELIVERY. Manager/Staff: own warehouse only."
+    ),
+)
+def dispatch_order(
+    order_id: UUID,
+    db: Annotated[Session, Depends(get_db)],
+    current: Annotated[CurrentUser, Depends(require_permission("order.dispatch"))],
+):
+    return order_workflow_service.dispatch_order(db, current, order_id)
+
+
+@router.post(
+    "/{order_id}/deliver",
+    response_model=OrderResponse,
+    summary="Mark order delivered",
+    description=(
+        "OUT_FOR_DELIVERY → DELIVERED. Manager/Staff: own warehouse only."
+    ),
+)
+def deliver_order(
+    order_id: UUID,
+    db: Annotated[Session, Depends(get_db)],
+    current: Annotated[CurrentUser, Depends(require_permission("order.deliver"))],
+):
+    return order_workflow_service.deliver_order(db, current, order_id)

@@ -195,3 +195,67 @@ def emit_notifications_after_commit(
         len(ids),
         event,
     )
+
+
+async def _emit_order_status(
+    payload: dict[str, Any],
+    *,
+    customer_user_id: UUID | None,
+    warehouse_id: UUID | None,
+) -> None:
+    """Push order_status_updated to the shopper and the warehouse staff room."""
+    rooms: list[str] = []
+    if customer_user_id is not None:
+        rooms.append(f"user:{customer_user_id}")
+    if warehouse_id is not None:
+        rooms.append(f"warehouse:{warehouse_id}")
+    for room in rooms:
+        try:
+            await sio.emit("order_status_updated", payload, room=room)
+        except Exception:  # noqa: BLE001
+            logger.exception(
+                "Failed to emit order_status_updated to %s for %s",
+                room,
+                payload.get("order_id"),
+            )
+
+
+def emit_order_status_after_commit(
+    payload: dict[str, Any],
+    *,
+    customer_user_id: UUID | None,
+    warehouse_id: UUID | None,
+) -> None:
+    """Schedule order status Socket.IO push after DB commit (sync route handlers)."""
+    if not payload:
+        return
+
+    try:
+        loop = asyncio.get_running_loop()
+        loop.create_task(
+            _emit_order_status(
+                payload,
+                customer_user_id=customer_user_id,
+                warehouse_id=warehouse_id,
+            )
+        )
+        return
+    except RuntimeError:
+        pass
+
+    loop = _main_loop
+    if loop is not None and loop.is_running():
+        asyncio.run_coroutine_threadsafe(
+            _emit_order_status(
+                payload,
+                customer_user_id=customer_user_id,
+                warehouse_id=warehouse_id,
+            ),
+            loop,
+        )
+        return
+
+    logger.warning(
+        "No ASGI event loop for order_status_updated; skipped live push order=%s",
+        payload.get("order_id"),
+    )

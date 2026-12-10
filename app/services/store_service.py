@@ -1,7 +1,10 @@
 """Customer store: warehouse picker + warehouse-scoped sellable catalog.
 
 Sellable = product.is_active AND price IS NOT NULL AND available stock > 0
-(current_stock - reserved_qty) for the chosen warehouse. A customer's cart is locked to one warehouse.
+(current_stock - reserved_qty) for the chosen warehouse.
+
+Customers keep a separate cart per warehouse; ``active_warehouse_id`` selects
+which cart and catalog apply. Switching warehouse does not clear other carts.
 """
 
 from __future__ import annotations
@@ -14,7 +17,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.core.deps import CurrentUser
-from app.models import Cart, Inventory, Product, Warehouse
+from app.models import Cart, Customer, Inventory, Product, Warehouse
 from app.models.constants import RoleCode, UnitCode
 from app.schemas.store import (
     StoreProductImage,
@@ -141,38 +144,50 @@ def select_warehouse(
     current: CurrentUser,
     payload: StoreWarehouseSelectRequest,
 ) -> StoreWarehouseSelectResponse:
-    """Create/update the customer's cart warehouse; changing it clears cart items."""
+    """Set active shopping warehouse; ensure a cart exists for it (others kept)."""
     customer = customer_service.get_customer_for_user(db, current.id)
     warehouse = get_active_warehouse(db, payload.warehouse_id)
 
-    cart = db.scalar(
-        select(Cart).where(Cart.customer_id == customer.id).with_for_update()
+    # Lock customer row so concurrent warehouse switches stay consistent.
+    customer = db.scalar(
+        select(Customer).where(Customer.id == customer.id).with_for_update()
     )
-    cleared = False
+    assert customer is not None
+
+    cart = db.scalar(
+        select(Cart)
+        .where(
+            Cart.customer_id == customer.id,
+            Cart.warehouse_id == warehouse.id,
+        )
+        .with_for_update()
+    )
+    created = False
     if cart is None:
         cart = Cart(customer_id=customer.id, warehouse_id=warehouse.id)
         db.add(cart)
-        message = "Warehouse selected."
-    elif cart.warehouse_id != warehouse.id:
-        cleared = len(cart.items) > 0
-        cart.items.clear()
-        cart.warehouse_id = warehouse.id
-        db.add(cart)
+        created = True
+
+    switched = customer.active_warehouse_id != warehouse.id
+    customer.active_warehouse_id = warehouse.id
+    db.add(customer)
+    db.commit()
+    db.refresh(cart)
+
+    if created and switched:
+        message = "Warehouse selected. A new cart was created for this warehouse."
+    elif switched:
         message = (
-            "Warehouse changed. Your cart was cleared because items cannot be "
-            "mixed across warehouses."
-            if cleared
-            else "Warehouse changed."
+            "Warehouse changed. Your other warehouse carts are still saved."
         )
     else:
         message = "Warehouse already selected."
-    db.commit()
-    db.refresh(cart)
 
     return StoreWarehouseSelectResponse(
         cart_id=cart.id,
         warehouse=_to_warehouse_item(warehouse),
-        cart_cleared=cleared,
+        # Kept for API compatibility; multi-WH carts never wipe other warehouses.
+        cart_cleared=False,
         message=message,
     )
 
@@ -182,25 +197,23 @@ def _resolve_catalog_warehouse(
     current: CurrentUser,
     warehouse_id: UUID | None,
 ) -> Warehouse:
-    cart_warehouse_id: UUID | None = None
+    active_id: UUID | None = None
     if current.role_code == RoleCode.CUSTOMER:
         customer = customer_service.get_customer_for_user(db, current.id)
-        cart = db.scalar(select(Cart).where(Cart.customer_id == customer.id))
-        if cart is not None:
-            cart_warehouse_id = cart.warehouse_id
+        active_id = customer.active_warehouse_id
 
     if warehouse_id is None:
-        if cart_warehouse_id is None:
+        if active_id is None:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"warehouse_id is required. {SELECT_WAREHOUSE_HINT}",
             )
-        warehouse_id = cart_warehouse_id
-    elif cart_warehouse_id is not None and warehouse_id != cart_warehouse_id:
+        warehouse_id = active_id
+    elif active_id is not None and warehouse_id != active_id:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(
-                "Your cart is locked to a different warehouse. "
+                "Browse uses your active shopping warehouse. "
                 "Change it with PUT /api/v1/store/warehouse first."
             ),
         )

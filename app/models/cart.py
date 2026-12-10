@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
 
 class Cart(UUIDPrimaryKeyMixin, TimestampMixin, Base):
-    """One active cart per customer, locked to a single warehouse."""
+    """One cart per customer × warehouse (hard-delete customer cascades carts)."""
 
     __tablename__ = "carts"
 
@@ -26,7 +26,7 @@ class Cart(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         Uuid,
         ForeignKey("customers.id", ondelete="CASCADE"),
         nullable=False,
-        unique=True,
+        index=True,
     )
     warehouse_id: Mapped[UUID] = mapped_column(
         Uuid,
@@ -46,6 +46,14 @@ class Cart(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     items: Mapped[list[CartItem]] = relationship(
         back_populates="cart",
         cascade="all, delete-orphan",
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "customer_id",
+            "warehouse_id",
+            name="uq_carts_customer_warehouse",
+        ),
     )
 
     def __repr__(self) -> str:

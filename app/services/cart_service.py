@@ -1,4 +1,8 @@
-"""Customer cart: one cart per customer, locked to one warehouse."""
+"""Customer cart: one saved cart per customer × warehouse.
+
+``customers.active_warehouse_id`` picks which cart GET/checkout use.
+Hard-deleting a customer cascades carts (FK ON DELETE CASCADE).
+"""
 
 from __future__ import annotations
 
@@ -39,10 +43,22 @@ def _no_warehouse_error() -> HTTPException:
     )
 
 
+def _require_active_warehouse_id(customer: Customer) -> UUID:
+    if customer.active_warehouse_id is None:
+        raise _no_warehouse_error()
+    return customer.active_warehouse_id
+
+
 def lock_cart(db: Session, customer: Customer) -> Cart:
-    """Row-lock the customer's cart so concurrent edits stay consistent."""
+    """Row-lock the customer's cart for the active shopping warehouse."""
+    warehouse_id = _require_active_warehouse_id(customer)
     cart = db.scalar(
-        select(Cart).where(Cart.customer_id == customer.id).with_for_update()
+        select(Cart)
+        .where(
+            Cart.customer_id == customer.id,
+            Cart.warehouse_id == warehouse_id,
+        )
+        .with_for_update()
     )
     if cart is None:
         raise _no_warehouse_error()
@@ -50,9 +66,13 @@ def lock_cart(db: Session, customer: Customer) -> Cart:
 
 
 def _load_cart(db: Session, customer: Customer) -> Cart:
+    warehouse_id = _require_active_warehouse_id(customer)
     cart = db.scalar(
         select(Cart)
-        .where(Cart.customer_id == customer.id)
+        .where(
+            Cart.customer_id == customer.id,
+            Cart.warehouse_id == warehouse_id,
+        )
         .options(
             joinedload(Cart.warehouse),
             selectinload(Cart.items)
@@ -67,7 +87,7 @@ def _load_cart(db: Session, customer: Customer) -> Cart:
 
 
 def load_cart_for_customer(db: Session, customer: Customer) -> Cart:
-    """Cart with items/products loaded (used by order creation)."""
+    """Active warehouse cart with items/products loaded (used by order creation)."""
     return _load_cart(db, customer)
 
 
@@ -195,8 +215,8 @@ def add_item(
         )
     )
     new_qty = payload.qty + (existing.qty if existing is not None else Decimal("0"))
-    if new_qty > inventory.current_stock:
-        raise _insufficient_stock_error(inventory.current_stock, new_qty)
+    if new_qty > inventory.available_qty:
+        raise _insufficient_stock_error(inventory.available_qty, new_qty)
 
     if existing is None:
         db.add(CartItem(cart_id=cart.id, product_id=product.id, qty=new_qty))
@@ -244,8 +264,8 @@ def update_item(
         )
     product, inventory = found
     validate_qty_for_unit(product, payload.qty)
-    if payload.qty > inventory.current_stock:
-        raise _insufficient_stock_error(inventory.current_stock, payload.qty)
+    if payload.qty > inventory.available_qty:
+        raise _insufficient_stock_error(inventory.available_qty, payload.qty)
 
     item.qty = payload.qty
     db.add(item)
@@ -277,7 +297,7 @@ def remove_item(
 
 
 def clear_cart(db: Session, current: CurrentUser) -> CartResponse:
-    """Remove all items; the warehouse selection stays."""
+    """Remove all items from the active warehouse cart; selection stays."""
     customer = customer_service.get_customer_for_user(db, current.id)
     cart = lock_cart(db, customer)
     for item in list(cart.items):

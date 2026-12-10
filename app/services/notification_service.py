@@ -1,8 +1,10 @@
 """Notification inbox: create per-recipient rows, list, mark read, resolve recipients.
 
-v1 recipients (locked):
-  STOCK_*  → users with the matching receive.* permission (seeded on Admin only)
-  LOW_STOCK → Admin + Manager of that warehouse (receive.low_stock)
+Recipients (seed defaults):
+  STOCK_*       → Admin (receive.stock_*)
+  LOW_STOCK     → Admin + Manager of that warehouse
+  ORDER_STATUS  → Customer (targeted owner row; receive.order_status)
+  ORDER_NEW     → Admin + Manager/Staff of the order warehouse (receive.order_new)
 Emit Socket.IO only after the caller commits (see emit helpers in realtime).
 """
 
@@ -304,6 +306,108 @@ def notify_low_stock(
         warehouse_ids=[warehouse.id],
         product_id=product.id,
         warehouse_id=warehouse.id,
+        payload=payload,
+    )
+
+
+def notify_order_status(
+    db: Session,
+    *,
+    recipient_user_id: UUID,
+    order_id: UUID,
+    order_number: str,
+    status: str,
+    warehouse_id: UUID,
+    warehouse_code: str | None = None,
+) -> list[Notification]:
+    """One ORDER_STATUS inbox row for the customer who owns the order.
+
+    Targeted at the order owner (not warehouse staff resolve_recipient_ids).
+    """
+    from app.core.deps import get_user_permission_names
+    from app.models import User
+
+    user = db.get(User, recipient_user_id)
+    if user is None or not user.is_active:
+        return []
+    perm = NotificationEventType.RECEIVE_PERMISSION[NotificationEventType.ORDER_STATUS]
+    if perm not in get_user_permission_names(db, user.role_id):
+        return []
+
+    status_labels = {
+        "PREPARING": "is being prepared",
+        "OUT_FOR_DELIVERY": "is out for delivery",
+        "DELIVERED": "has been delivered",
+        "PAID": "payment was confirmed",
+        "CANCELLED": "was cancelled",
+        "REFUNDED": "was refunded",
+    }
+    label = status_labels.get(status, f"is now {status}")
+    title = f"Order {order_number} update"
+    message = f"Your order {order_number} {label}."
+    payload = _compact_payload(
+        {
+            "order_id": str(order_id),
+            "order_number": order_number,
+            "status": status,
+            "target": {
+                "screen": "orders",
+                "order_id": str(order_id),
+            },
+        }
+    )
+    row = Notification(
+        recipient_user_id=recipient_user_id,
+        event_type=NotificationEventType.ORDER_STATUS,
+        title=title,
+        message=message,
+        payload_json=payload,
+        warehouse_id=warehouse_id,
+        product_id=None,
+        is_read=False,
+    )
+    db.add(row)
+    db.flush()
+    return [row]
+
+
+def notify_new_paid_order(
+    db: Session,
+    *,
+    order_id: UUID,
+    order_number: str,
+    warehouse_id: UUID,
+    warehouse_code: str,
+    total: str | Decimal,
+    currency: str = "INR",
+) -> list[Notification]:
+    """ORDER_NEW for Admin + Manager/Staff of the order's warehouse (ready to prepare)."""
+    title = f"New order {order_number}"
+    message = (
+        f"Order {order_number} at {warehouse_code} is paid and ready to prepare "
+        f"({currency} {total})."
+    )
+    payload = _compact_payload(
+        {
+            "order_id": str(order_id),
+            "order_number": order_number,
+            "status": "PAID",
+            "total": str(total),
+            "currency": currency,
+            "target": {
+                "screen": "orders",
+                "order_id": str(order_id),
+            },
+        }
+    )
+    return create_notifications(
+        db,
+        event_type=NotificationEventType.ORDER_NEW,
+        title=title,
+        message=message,
+        warehouse_ids=[warehouse_id],
+        product_id=None,
+        warehouse_id=warehouse_id,
         payload=payload,
     )
 

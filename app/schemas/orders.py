@@ -41,6 +41,9 @@ class OrderResponse(BaseModel):
     refund_reason: str | None = None
     paid_at: datetime | None = None
     cancelled_at: datetime | None = None
+    prepared_at: datetime | None = None
+    dispatched_at: datetime | None = None
+    delivered_at: datetime | None = None
     # Internal fulfilment info — only returned to staff with order.view_any.
     stock_deducted: bool | None = None
     stock_deduct_error: str | None = None
@@ -51,8 +54,12 @@ class OrderResponse(BaseModel):
 
 
 class OrderCreateResponse(BaseModel):
+    """Checkout start / pay-again response.
+
+    Payment id lives only on ``order.payment.id`` (no top-level duplicate).
+    """
+
     order: OrderResponse
-    payment_id: UUID
     checkout_url: str
 
 
