@@ -41,24 +41,21 @@
   }
 
   const user = store.user;
-  const roleLabel = user.role_name || user.role || "";
-  const whLine = user.warehouse?.warehouse_code
-    ? "WH " + user.warehouse.warehouse_code
-    : user.role === "CUSTOMER"
-      ? "Customer"
-      : "Admin";
+  const roleLabel = user.role_name || user.role || "User";
+  const warehouseCode = user.warehouse?.warehouse_code || "";
+  const metaLine = warehouseCode ? roleLabel + " · " + warehouseCode : roleLabel;
 
   const bar = document.createElement("header");
   bar.className = "rw-bar";
   bar.innerHTML = `
     <div class="rw-brand">
-      <strong>Inventory Works</strong>
+      <strong>Shelfwise</strong>
       <span>Support</span>
     </div>
     <div class="rw-meta">
       <div class="rw-user">
         <span class="rw-name">${escapeHtml(user.name || "User")}</span>
-        <span class="rw-role">${escapeHtml(roleLabel)} · ${escapeHtml(whLine)}</span>
+        <span class="rw-role">${escapeHtml(metaLine)}</span>
       </div>
       <button type="button" class="rw-logout" id="rwLogout">Sign out</button>
     </div>

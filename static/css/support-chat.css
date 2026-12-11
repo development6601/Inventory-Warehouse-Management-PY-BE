@@ -4,20 +4,20 @@
 :root {
   --sc-font: "IBM Plex Sans", system-ui, sans-serif;
   --sc-display: "IBM Plex Serif", Georgia, serif;
-  --sc-accent: #0b6e4f;
-  --sc-accent-soft: rgba(11, 110, 79, 0.1);
-  --sc-rail: #1c2430;
-  --sc-rail-2: #232c3a;
+  --sc-accent: #1e4d8c;
+  --sc-accent-soft: rgba(30, 77, 140, 0.12);
+  --sc-rail: #121a2b;
+  --sc-rail-2: #1a2438;
   --sc-rail-line: rgba(255, 255, 255, 0.08);
   --sc-rail-text: #edf1f5;
   --sc-rail-muted: #9aa7b8;
-  --sc-stage: #f3f5f7;
-  --sc-stage-2: #fafbfc;
+  --sc-stage: #eef1f6;
+  --sc-stage-2: #f7f8fb;
   --sc-card: #ffffff;
-  --sc-ink: #1a2330;
-  --sc-muted: #5c6b7a;
-  --sc-line: #d8dee6;
-  --sc-mine: #0b6e4f;
+  --sc-ink: #152033;
+  --sc-muted: #5a6578;
+  --sc-line: #d5dbe8;
+  --sc-mine: #1e4d8c;
   --sc-mine-text: #ffffff;
   --sc-theirs: #ffffff;
   --sc-bar-h: 56px;
@@ -44,7 +44,7 @@ body[data-page="support-chat"] {
   justify-content: space-between;
   gap: 1rem;
   padding: 0 1.1rem;
-  background: #141a22;
+  background: #121a2b;
   color: #eef2f6;
   border-bottom: 1px solid rgba(255, 255, 255, 0.06);
 }
@@ -299,8 +299,8 @@ body[data-page="support-chat"] #page {
   place-items: center;
   font-weight: 700;
   font-size: 0.78rem;
-  background: #0b6e4f;
-  color: #ecfdf5;
+  background: #1e4d8c;
+  color: #f4f7fc;
 }
 .sc-item-body { min-width: 0; display: grid; gap: 0.12rem; }
 .sc-item-top {
@@ -476,7 +476,7 @@ body[data-page="support-chat"] #page {
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
 }
 .toast.error { background: #b42318; }
-.toast.success { background: #0b6e4f; }
+.toast.success { background: #1e4d8c; }
 
 @media (min-width: 720px) {
   .sc-layout {

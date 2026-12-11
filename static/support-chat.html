@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Support · Inventory Works</title>
-  <link rel="stylesheet" href="css/support-chat.css?v=36" />
+  <title>Support · Shelfwise</title>
+  <link rel="stylesheet" href="css/support-chat.css?v=40" />
 </head>
 <body data-page="support-chat">
   <div id="page">
@@ -12,10 +12,9 @@
       <header class="sc-top">
         <div>
           <h1>Support desk</h1>
-          <p id="scopeHint">One private thread per customer and warehouse</p>
+          <p id="scopeHint">Message your warehouse support team</p>
         </div>
         <div class="sc-top-actions">
-          <span class="sc-live" id="liveDot">Connecting…</span>
           <button type="button" class="sc-btn soft" id="btnRefresh">Refresh</button>
         </div>
       </header>
@@ -80,7 +79,7 @@
     </div>
   </div>
 
-  <script src="js/api.js?v=36"></script>
+  <script src="js/api.js?v=40"></script>
   <script>
     window.onIwReady = async function () {
       const {
@@ -119,10 +118,10 @@
       }
 
       $("scopeHint").textContent = customer
-        ? "Message the warehouse that fulfils your orders. Other warehouses cannot see this thread."
+        ? "Message the warehouse that fulfils your orders."
         : admin
-          ? "Admin view — open any warehouse conversation."
-          : "Reply only to customers for your assigned warehouse.";
+          ? "Open any warehouse conversation."
+          : "Reply to customers for your warehouse.";
 
       $("listTitle").textContent = customer ? "Your warehouses" : "Customer inbox";
       $("listHint").textContent = customer
@@ -145,12 +144,6 @@
         else layout.classList.add("show-list");
       }
 
-      function setLive(on, label) {
-        const el = $("liveDot");
-        el.classList.toggle("on", !!on);
-        el.textContent = label;
-      }
-
       function escapeHtml(s) {
         return String(s || "")
           .replace(/&/g, "&amp;")
@@ -168,6 +161,12 @@
         if (!parts.length) return "?";
         if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
         return (parts[0][0] + parts[1][0]).toUpperCase();
+      }
+
+      function chatAvatar(chat) {
+        const code = (chat.warehouse?.warehouse_code || "").trim();
+        if (code) return code.slice(0, 3).toUpperCase();
+        return initials(chat.customer?.name || chat.warehouse?.name || "?");
       }
 
       function chatLabel(chat) {
@@ -265,7 +264,7 @@
             const when = shortWhen(c.last_message_at) || "New";
             const preview = c.last_message_preview || "Tap to open";
             return `<button type="button" class="sc-item ${active}" data-chat="${c.id}">
-              <span class="sc-avatar" aria-hidden="true">${escapeHtml(initials(label))}</span>
+              <span class="sc-avatar" aria-hidden="true">${escapeHtml(chatAvatar(c))}</span>
               <span class="sc-item-body">
                 <span class="sc-item-top">
                   <span class="sc-item-title">${escapeHtml(label)}</span>
@@ -297,7 +296,6 @@
       async function joinRoom(chatId) {
         if (!sock || !chatId) return;
         if (!sock.connected) {
-          setLive(false, "Connecting…");
           return;
         }
         if (joinedChatId && joinedChatId !== chatId) {
@@ -328,10 +326,8 @@
         });
         if (ack && ack.ok) {
           joinedChatId = chatId;
-          setLive(true, "Live");
         } else {
           // REST history still works; live push may catch up on reconnect.
-          setLive(sock.connected, sock.connected ? "Live (retrying)" : "Offline");
           console.warn("support_join failed", ack);
         }
       }
@@ -489,14 +485,10 @@
         appendBubble(msg);
       });
       if (sock) {
-        setLive(sock.connected, sock.connected ? "Live" : "Reconnecting…");
         sock.on("connect", () => {
-          setLive(true, "Live");
           if (activeChatId) joinRoom(activeChatId);
         });
-        sock.on("disconnect", () => setLive(false, "Offline"));
       } else {
-        setLive(false, "Socket off");
       }
 
       await loadChats();
@@ -522,6 +514,6 @@
       });
     };
   </script>
-  <script src="js/app.js?v=36"></script>
+  <script src="js/app.js?v=40"></script>
 </body>
 </html>
