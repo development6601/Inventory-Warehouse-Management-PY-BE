@@ -94,6 +94,13 @@ class ProductCreateRequest(BaseModel):
             raise ValueError("Either category_id or category_name is required.")
         if self.category_id is not None and self.category_name is not None:
             raise ValueError("Provide only one of category_id or category_name.")
+        detail = UnitCode.fractional_value_error(
+            self.unit_code.value,
+            self.minimum_stock_threshold,
+            field="Minimum stock threshold",
+        )
+        if detail:
+            raise ValueError(detail)
         return self
 
 
@@ -152,6 +159,19 @@ class ProductUpdateRequest(BaseModel):
         # Price may be omitted on PATCH, but cannot be sent as null to clear it.
         if "price" in self.model_fields_set and self.price is None:
             raise ValueError("Price is required and cannot be cleared.")
+        # When both unit and threshold are in this payload, enforce UNIT wholeness here.
+        # Service layer still checks when only one field is patched against DB state.
+        if (
+            self.unit_code is not None
+            and self.minimum_stock_threshold is not None
+        ):
+            detail = UnitCode.fractional_value_error(
+                self.unit_code.value,
+                self.minimum_stock_threshold,
+                field="Minimum stock threshold",
+            )
+            if detail:
+                raise ValueError(detail)
         return self
 
 

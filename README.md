@@ -62,7 +62,7 @@ FastAPI backend for multi-warehouse inventory: users/roles, warehouses, products
 
 ### Module 6 — Low Stock Alerts + Notifications
 - `stock_alerts` table still syncs low-stock state (ACTIVE/RESOLVED); **REST inbox removed**
-- Low when `current_stock <= minimum_stock_threshold` (same rule as inventory `is_low_stock`)
+- Low when **available stock** (`current_stock − reserved_qty`) `<= minimum_stock_threshold` (same rule as inventory `is_low_stock`)
 - One ACTIVE alert per product × warehouse
 - **Notifications inbox:** `GET /api/v1/notifications`, mark one / mark all read
 - Events: `STOCK_IN` / `STOCK_OUT` / `STOCK_ADJUST` / `STOCK_TRANSFER` (Admin only by default) + `LOW_STOCK` (Admin + Manager of that warehouse) + `ORDER_STATUS` (Customer) + `ORDER_NEW` (Admin + Manager/Staff of that warehouse when order becomes PAID) + `SUPPORT_CHAT_NEW` (Admin + Manager/Staff of chat warehouse; one open waiting row per chat, cleared when staff replies) + `SUPPORT_MESSAGE` (Customer on staff reply)
@@ -177,7 +177,7 @@ Human Socket.IO + REST chat. One private thread per customer × warehouse.
 | Method | Path | Who |
 |--------|------|-----|
 | `POST` | `/api/v1/support/chats/open` | Customer — open/reuse chat with a warehouse |
-| `GET` | `/api/v1/support/chats` | Customer: own threads · Staff/Manager: own warehouse · Admin: all |
+| `GET` | `/api/v1/support/chats` | Customer: own threads · Staff/Manager: own warehouse · Admin: all (`page`, `page_size`, optional `q`) |
 | `GET` | `/api/v1/support/chats/{id}` | Participants only (cross-warehouse → 404) |
 | `GET`/`POST` | `/api/v1/support/chats/{id}/messages` | History / send (also emits `support_message`) |
 
@@ -259,6 +259,7 @@ Token defaults (also on Render Dashboard):
 - `ACCESS_TOKEN_EXPIRE_MINUTES=1440` (24 hours)
 - `REFRESH_TOKEN_EXPIRE_DAYS=180` (6 months)
 - Email (forgot-password): `RESEND_API_KEY`, `EMAIL_FROM`, `FRONTEND_URL`, `PASSWORD_RESET_EXPIRE_MINUTES` (see `.env.example`)
+- Socket.IO browser origins: localhost test ports are always allowed; set `FRONTEND_URL` and/or `CORS_ORIGINS` to the live host (e.g. Render URL) so `/static` chat connects in production
 - Images (product create/add + CSV import): `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` — files or sheet URLs are re-hosted on Cloudinary; only CDN URLs are stored in DB
 
 Shared Render Postgres is often used from local `.env` — migrate/seed updates that DB. Be careful with deletes.
@@ -333,9 +334,11 @@ Customers track via `GET /orders` / `GET /orders/{id}` and Socket.IO `order_stat
 
 Carts: one saved cart per customer × warehouse; switching warehouse does not clear other carts. Hard-deleting a customer cascades carts.
 
-### Next requirements (not built yet)
+### Stock quantity rules
 
-1. Realtime customer↔warehouse support chat (Socket.IO) + chat UI + persisted messages
+- **UNIT** products: quantities and minimum thresholds must be whole numbers (cart + stock-in/out/adjust/transfer).
+- **Unit changes:** blocked once the product has inventory transaction history (or remaining stock).
+- **Low stock:** based on **available** stock (on-hand minus unpaid-order reserves), not on-hand alone.
 
 ## Tests
 

@@ -4,18 +4,18 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Sign in · Inventory Works</title>
-  <link rel="stylesheet" href="css/styles.css?v=34" />
+  <link rel="stylesheet" href="css/render-auth.css?v=36" />
 </head>
 <body>
   <div class="auth-page">
     <div class="auth-card">
       <h1 class="auth-brand">Inventory Works</h1>
       <p class="auth-sub">
-        Sign in to use Support chat on this host. Staff, managers, admins, and customers
-        use the same page; after login you open the warehouse support desk.
+        Sign in to the warehouse support desk. Customers and warehouse staff use the same login;
+        your role decides which conversations you can open.
       </p>
 
-      <div id="bootError" class="hidden" style="background:#fee4e2;color:#b42318;padding:0.75rem;border-radius:10px;margin-bottom:0.9rem"></div>
+      <div id="bootError" class="hidden" style="background:#fef3f2;color:#b42318;padding:0.75rem;border-radius:8px;margin-bottom:0.9rem;font-size:0.9rem"></div>
 
       <div class="field">
         <label for="email">Email</label>
@@ -29,22 +29,22 @@
         <button type="button" id="submitBtn">Sign in</button>
       </div>
 
-      <p class="muted" style="margin-top:0.85rem;font-size:0.85rem">
-        Customer accounts are created by Admin. Staff accounts are created on Users.
+      <p class="muted" style="margin-top:0.9rem;font-size:0.84rem">
+        Shopper accounts are created by an Admin. Staff accounts are created under Users.
       </p>
 
       <div class="api-note">
         <label for="apiBase">API server</label>
         <input id="apiBase" />
         <p class="muted" style="margin:0.4rem 0 0">
-          On Render this should be the same site origin (auto-filled). Locally use
+          On Render this is filled with the live site URL. Locally use
           <code>http://127.0.0.1:8000</code>.
         </p>
       </div>
     </div>
   </div>
 
-  <script src="js/api.js?v=34"></script>
+  <script src="js/api.js?v=36"></script>
   <script>
     (function () {
       var boot = document.getElementById("bootError");
@@ -63,9 +63,7 @@
       var saveAuthPayload = IW.saveAuthPayload;
       var errorMessage = IW.errorMessage;
       var toast = IW.toast;
-      var homeHrefForRole = IW.homeHrefForRole;
 
-      // Already signed in → support desk.
       if (store.access) {
         location.href = "support-chat.html";
         return;
@@ -101,7 +99,7 @@
         }
 
         saveAuthPayload(result.data);
-        location.href = homeHrefForRole(result.data.user && result.data.user.role);
+        location.href = "support-chat.html";
       };
 
       document.getElementById("password").addEventListener("keydown", function (e) {

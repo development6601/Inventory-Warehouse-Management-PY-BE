@@ -50,6 +50,39 @@ def assert_available_for_reduction(inv: Inventory, qty: Decimal, *, action: str)
         )
 
 
+def _sync_low_stock_after_reserve_change(db: Session, inv: Inventory) -> None:
+    """Re-evaluate low-stock using available qty after reserved_qty changes."""
+    from app.models import Product, Warehouse
+    from app.models.constants import AlertSyncResult
+    from app.realtime.socket import emit_notifications_after_commit
+    from app.services import notification_service
+    from app.services.stock_alert_service import sync_alert_for_inventory
+
+    product = db.get(Product, inv.product_id)
+    warehouse = db.get(Warehouse, inv.warehouse_id)
+    if product is None or warehouse is None:
+        return
+    available = available_qty(inv)
+    sync_result, alert = sync_alert_for_inventory(
+        db, product, warehouse, available
+    )
+    rows = notification_service.apply_low_stock_alert_sync(
+        db,
+        sync_result=sync_result,
+        alert=alert,
+        product=product,
+        warehouse=warehouse,
+        current_stock=available,
+        reference_number=None,
+    )
+    if not rows:
+        return
+    if sync_result == AlertSyncResult.CREATED:
+        emit_notifications_after_commit(rows)
+    else:
+        emit_notifications_after_commit(rows, event="notification_updated")
+
+
 def create_holds_for_order(
     db: Session,
     order: Order,
@@ -79,6 +112,7 @@ def create_holds_for_order(
                 status=HoldStatus.ACTIVE,
             )
         )
+        _sync_low_stock_after_reserve_change(db, inv)
     order.hold_status = HoldStatus.ACTIVE
     order.hold_expires_at = _now() + HOLD_TTL
     db.add(order)
@@ -109,6 +143,7 @@ def release_holds_for_order(db: Session, order: Order) -> bool:
         hold.status = HoldStatus.RELEASED
         hold.released_at = now
         db.add(hold)
+        _sync_low_stock_after_reserve_change(db, inv)
     order.hold_status = HoldStatus.RELEASED
     db.add(order)
     return True

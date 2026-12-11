@@ -216,3 +216,31 @@ class UnitCode:
         L: "L",
         UNIT: "unit",
     }
+
+    @staticmethod
+    def fractional_value_error(
+        unit_code: str,
+        value: object,
+        *,
+        field: str = "Quantity",
+        sku: str | None = None,
+    ) -> str | None:
+        """Reject fractional values for UNIT products; allow decimals for G/KG/L.
+
+        Returns an error message string, or None when the value is allowed.
+        """
+        from decimal import Decimal
+
+        if value is None:
+            return None
+        code = str(unit_code).upper()
+        if code != UnitCode.UNIT:
+            return None
+        try:
+            qty = value if isinstance(value, Decimal) else Decimal(str(value))
+        except Exception:
+            return f"{field} must be a whole number."
+        if qty == qty.to_integral_value():
+            return None
+        suffix = f" for {sku}" if sku else ""
+        return f"{field}{suffix} must be a whole number."

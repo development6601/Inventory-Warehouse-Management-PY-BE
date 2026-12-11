@@ -36,6 +36,9 @@ class Settings(BaseSettings):
     stripe_success_url: str | None = None
     stripe_cancel_url: str | None = None
 
+    # Optional extra Socket.IO browser origins (comma-separated), e.g. Render URL.
+    cors_origins: str | None = None
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
@@ -84,6 +87,44 @@ class Settings(BaseSettings):
         # Backward compatible: allow full page URL in PASSWORD_RESET_BASE_URL.
         legacy = (self.password_reset_base_url or "").strip().rstrip("/")
         return legacy
+
+    @property
+    def socket_cors_origins(self) -> list[str]:
+        """Browser origins allowed to open Socket.IO (not HTTP CORSMiddleware)."""
+        origins = [
+            "http://127.0.0.1:8000",
+            "http://localhost:8000",
+            "http://127.0.0.1:5500",
+            "http://localhost:5500",
+            "http://127.0.0.1:5501",
+            "http://localhost:5501",
+        ]
+        for raw in (
+            self.frontend_url,
+            self.cors_origins,
+            self.stripe_success_url,
+            self.stripe_cancel_url,
+        ):
+            if not raw:
+                continue
+            for part in str(raw).split(","):
+                piece = part.strip().rstrip("/")
+                if not piece:
+                    continue
+                # Accept full URLs; keep origin only (scheme://host[:port]).
+                if "://" in piece:
+                    try:
+                        from urllib.parse import urlsplit
+
+                        split = urlsplit(piece)
+                        if split.scheme and split.netloc:
+                            origins.append(f"{split.scheme}://{split.netloc}")
+                            continue
+                    except Exception:
+                        pass
+                origins.append(piece)
+        # Preserve order, drop duplicates.
+        return list(dict.fromkeys(origins))
 
     @field_validator("database_url", mode="before")
     @classmethod

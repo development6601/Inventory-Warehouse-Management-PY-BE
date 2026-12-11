@@ -56,7 +56,8 @@ def summary_report(db: Session) -> ReportSummaryResponse:
         .where(
             Product.is_active.is_(True),
             Warehouse.is_active.is_(True),
-            Inventory.current_stock <= Product.minimum_stock_threshold,
+            (Inventory.current_stock - Inventory.reserved_qty)
+            <= Product.minimum_stock_threshold,
         )
     ) or 0
     active_alerts = db.scalar(
@@ -156,7 +157,8 @@ def low_stock_report(
     filters = [
         Product.is_active.is_(True),
         Warehouse.is_active.is_(True),
-        Inventory.current_stock <= Product.minimum_stock_threshold,
+        (Inventory.current_stock - Inventory.reserved_qty)
+        <= Product.minimum_stock_threshold,
     ]
     if warehouse_code:
         warehouse = _get_warehouse_by_code(db, warehouse_code)
@@ -208,7 +210,7 @@ def low_stock_report(
             product_name=inv.product.name,
             unit_code=inv.product.unit_code,
             warehouse_code=inv.warehouse.warehouse_code,
-            current_stock=inv.current_stock,
+            current_stock=inv.current_stock - (inv.reserved_qty or Decimal("0")),
             minimum_stock_threshold=inv.product.minimum_stock_threshold,
             active_alert_id=alert_map.get((inv.product_id, inv.warehouse_id)),
         )
@@ -264,7 +266,10 @@ def warehouse_stock_report(
                 unit_code=inv.product.unit_code,
                 current_stock=inv.current_stock,
                 minimum_stock_threshold=threshold,
-                is_low_stock=inv.current_stock <= threshold,
+                is_low_stock=(
+                    inv.current_stock - (inv.reserved_qty or Decimal("0"))
+                )
+                <= threshold,
             )
         )
 

@@ -8,11 +8,21 @@ from pydantic import BaseModel, Field
 
 class CartItemAddRequest(BaseModel):
     product_id: UUID
-    qty: Decimal = Field(gt=0, max_digits=14, decimal_places=3)
+    qty: Decimal = Field(
+        gt=0,
+        max_digits=14,
+        decimal_places=3,
+        description="For UNIT products, must be a whole number.",
+    )
 
 
 class CartItemUpdateRequest(BaseModel):
-    qty: Decimal = Field(gt=0, max_digits=14, decimal_places=3)
+    qty: Decimal = Field(
+        gt=0,
+        max_digits=14,
+        decimal_places=3,
+        description="For UNIT products, must be a whole number.",
+    )
 
 
 class CartWarehouse(BaseModel):

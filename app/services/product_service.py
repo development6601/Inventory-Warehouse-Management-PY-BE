@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from decimal import Decimal
 from uuid import UUID
 
 from fastapi import HTTPException, status
@@ -24,6 +25,14 @@ from app.services import cloudinary_service
 
 def _unit_label(unit_code: str) -> str:
     return UnitCode.LABELS.get(unit_code, unit_code)
+
+
+def _validate_threshold_for_unit(unit_code: str, threshold: Decimal) -> None:
+    detail = UnitCode.fractional_value_error(
+        unit_code, threshold, field="Minimum stock threshold"
+    )
+    if detail:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=detail)
 
 
 def _primary_image_url(product: Product) -> str | None:
@@ -97,11 +106,30 @@ def _assert_unit_change_allowed(
     current_unit: str,
     new_unit: str,
 ) -> None:
-    """Block unit changes once stock rows exist (Module 4 inventories)."""
+    """Block unit changes when stock remains or any movement history exists."""
     if current_unit == new_unit:
         return
     bind = db.get_bind()
     table_names = set(inspect(bind).get_table_names())
+    params = {"pid": str(product_id)}
+
+    if "inventory_transactions" in table_names:
+        has_history = db.execute(
+            text(
+                "select 1 from inventory_transactions "
+                "where product_id = cast(:pid as uuid) limit 1"
+            ),
+            params,
+        ).scalar()
+        if has_history:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    "Cannot change unit after inventory transactions exist for "
+                    "this product. Historical quantities stay in the original unit."
+                ),
+            )
+
     if "inventories" not in table_names:
         return
     qty = db.execute(
@@ -109,7 +137,7 @@ def _assert_unit_change_allowed(
             "select coalesce(sum(current_stock), 0) "
             "from inventories where product_id = cast(:pid as uuid)"
         ),
-        {"pid": str(product_id)},
+        params,
     ).scalar()
     if qty and float(qty) > 0:
         raise HTTPException(
@@ -256,6 +284,9 @@ def create_product(
         require_active=True,
     )
     _assert_unique_sku(db, payload.sku)
+    _validate_threshold_for_unit(
+        payload.unit_code.value, payload.minimum_stock_threshold
+    )
 
     product = Product(
         category_id=category.id,
@@ -408,6 +439,11 @@ def update_product(
     if "minimum_stock_threshold" in data and data["minimum_stock_threshold"] is not None:
         product.minimum_stock_threshold = data["minimum_stock_threshold"]
         threshold_changed = True
+    # UNIT products cannot keep a fractional min threshold (covers partial PATCH).
+    if "unit_code" in data or "minimum_stock_threshold" in data:
+        _validate_threshold_for_unit(
+            product.unit_code, product.minimum_stock_threshold
+        )
     if "price" in data:
         product.price = data["price"]
 

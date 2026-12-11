@@ -18,12 +18,15 @@ def sync_alert_for_inventory(
     db: Session,
     product: Product,
     warehouse: Warehouse,
-    current_stock: Decimal,
+    available_stock: Decimal,
 ) -> tuple[str, StockAlert | None]:
     """Create, refresh, or resolve the ACTIVE alert for product × warehouse.
 
+    ``available_stock`` is on-hand minus reserved (sellable qty). Low when
+    available_stock <= minimum_stock_threshold.
+
     Returns (AlertSyncResult, alert_row_or_none).
-    Call inside the same DB transaction as the stock/threshold change (before commit).
+    Call inside the same DB transaction as the stock/hold/threshold change.
 
     LOW_STOCK notifications must fire only when result == CREATED (newly ACTIVE).
     """
@@ -31,7 +34,7 @@ def sync_alert_for_inventory(
         return AlertSyncResult.NOOP, None
 
     threshold = product.minimum_stock_threshold
-    is_low = current_stock <= threshold
+    is_low = available_stock <= threshold
     # Lock ACTIVE row so concurrent stock-outs do not insert two alerts.
     active = db.scalar(
         select(StockAlert)
@@ -49,7 +52,7 @@ def sync_alert_for_inventory(
             alert = StockAlert(
                 product_id=product.id,
                 warehouse_id=warehouse.id,
-                current_quantity=current_stock,
+                current_quantity=available_stock,
                 minimum_stock_threshold=threshold,
                 status=AlertStatus.ACTIVE,
                 triggered_at=now,
@@ -59,16 +62,16 @@ def sync_alert_for_inventory(
             db.flush()
             return AlertSyncResult.CREATED, alert
         # Same alert cycle — refresh qty/threshold snapshot only.
-        active.current_quantity = current_stock
+        active.current_quantity = available_stock
         active.minimum_stock_threshold = threshold
         db.add(active)
         return AlertSyncResult.REFRESHED, active
 
     if active is not None:
-        # Stock healthy again (or threshold lowered) — close this cycle.
+        # Available recovered (stock-in, hold release, or threshold raised).
         active.status = AlertStatus.RESOLVED
         active.resolved_at = now
-        active.current_quantity = current_stock
+        active.current_quantity = available_stock
         active.minimum_stock_threshold = threshold
         db.add(active)
         return AlertSyncResult.RESOLVED, active
@@ -84,6 +87,8 @@ def sync_alerts_for_product_threshold(
 
     Returns list of (warehouse, sync_result, alert) for notification hooks.
     """
+    from app.services.hold_service import available_qty
+
     rows = (
         db.scalars(
             select(Inventory)
@@ -99,7 +104,7 @@ def sync_alerts_for_product_threshold(
             db,
             product,
             inv.warehouse,
-            inv.current_stock,
+            available_qty(inv),
         )
         outcomes.append((inv.warehouse, result, alert))
     return outcomes

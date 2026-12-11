@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from uuid import UUID
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.deps import CurrentUser, ensure_permission
@@ -177,12 +177,15 @@ def list_chats(
     current: CurrentUser,
     *,
     warehouse_id: UUID | None = None,
+    q: str | None = None,
     page: int = 1,
     page_size: int = 20,
 ) -> SupportChatListResponse:
     page = max(page, 1)
     page_size = min(max(page_size, 1), 100)
     filters = []
+    needs_customer_join = False
+    needs_warehouse_join = False
 
     if current.role_code == RoleCode.CUSTOMER:
         ensure_permission(current, "support.chat.own")
@@ -209,11 +212,39 @@ def list_chats(
                 )
             filters.append(SupportChat.warehouse_id == current.warehouse_id)
 
+    if q and q.strip():
+        pattern = f"%{q.strip()}%"
+        needs_customer_join = True
+        needs_warehouse_join = True
+        filters.append(
+            or_(
+                Customer.name.ilike(pattern),
+                Customer.phone.ilike(pattern),
+                User.email.ilike(pattern),
+                Warehouse.warehouse_code.ilike(pattern),
+                Warehouse.name.ilike(pattern),
+            )
+        )
+
     count_stmt = select(func.count()).select_from(SupportChat)
     stmt = select(SupportChat).options(
         joinedload(SupportChat.warehouse),
         joinedload(SupportChat.customer),
     )
+    if needs_customer_join:
+        count_stmt = (
+            count_stmt.join(Customer, Customer.id == SupportChat.customer_id).join(
+                User, User.id == Customer.user_id
+            )
+        )
+        stmt = stmt.join(Customer, Customer.id == SupportChat.customer_id).join(
+            User, User.id == Customer.user_id
+        )
+    if needs_warehouse_join:
+        count_stmt = count_stmt.join(
+            Warehouse, Warehouse.id == SupportChat.warehouse_id
+        )
+        stmt = stmt.join(Warehouse, Warehouse.id == SupportChat.warehouse_id)
     if filters:
         count_stmt = count_stmt.where(*filters)
         stmt = stmt.where(*filters)

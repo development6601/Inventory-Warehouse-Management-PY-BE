@@ -24,7 +24,7 @@ from app.models import (
     StockTransferItem,
     Warehouse,
 )
-from app.models.constants import InventoryTransactionType, TransferDirection
+from app.models.constants import InventoryTransactionType, TransferDirection, UnitCode
 from app.schemas.inventories import (
     InventoryListResponse,
     InventoryResponse,
@@ -48,10 +48,20 @@ def _gen_reference(prefix: str) -> str:
     return f"{prefix}-{day}-{uuid4().hex[:6].upper()}"
 
 
+def _validate_qty_for_unit(product: Product, qty: Decimal) -> None:
+    """Reject fractional stock moves for UNIT products (same rule as cart)."""
+    detail = UnitCode.fractional_value_error(
+        product.unit_code, qty, field="Quantity", sku=product.sku
+    )
+    if detail:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=detail)
+
+
 def _to_inventory_response(inv: Inventory) -> InventoryResponse:
     product = inv.product
     warehouse = inv.warehouse
     threshold = product.minimum_stock_threshold
+    available = hold_service.available_qty(inv)
     return InventoryResponse(
         id=inv.id,
         product_id=product.id,
@@ -63,8 +73,8 @@ def _to_inventory_response(inv: Inventory) -> InventoryResponse:
         warehouse_name=warehouse.name,
         current_stock=inv.current_stock,
         minimum_stock_threshold=threshold,
-        # Module 6 rule: "reaches or falls below" minimum (== counts as low).
-        is_low_stock=inv.current_stock <= threshold,
+        # Low when available (on-hand − reserved) reaches or falls below minimum.
+        is_low_stock=available <= threshold,
         created_at=inv.created_at,
         updated_at=inv.updated_at,
     )
@@ -297,7 +307,10 @@ def list_inventories(
         pattern = f"%{q.strip()}%"
         filters.append(or_(Product.sku.ilike(pattern), Product.name.ilike(pattern)))
     if low_stock_only:
-        filters.append(Inventory.current_stock <= Product.minimum_stock_threshold)
+        filters.append(
+            (Inventory.current_stock - Inventory.reserved_qty)
+            <= Product.minimum_stock_threshold
+        )
 
     count_stmt = (
         select(func.count())
@@ -396,6 +409,7 @@ def stock_in(
         sku=payload.sku,
         require_active=True,
     )
+    _validate_qty_for_unit(product, payload.quantity)
 
     inv = _get_or_create_locked_inventory(
         db,
@@ -426,7 +440,10 @@ def stock_in(
     from app.services import notification_service
     from app.services.stock_alert_service import sync_alert_for_inventory
 
-    sync_result, alert = sync_alert_for_inventory(db, product, warehouse, after)
+    available_after = hold_service.available_qty(inv)
+    sync_result, alert = sync_alert_for_inventory(
+        db, product, warehouse, available_after
+    )
     created = notification_service.notify_stock_line(
         db,
         event_type=NotificationEventType.STOCK_IN,
@@ -442,7 +459,7 @@ def stock_in(
         alert=alert,
         product=product,
         warehouse=warehouse,
-        current_stock=after,
+        current_stock=available_after,
         reference_number=ref,
     )
     if sync_result == AlertSyncResult.CREATED:
@@ -488,6 +505,7 @@ def stock_out(
         sku=payload.sku,
         require_active=True,
     )
+    _validate_qty_for_unit(product, payload.quantity)
 
     inv = _lock_inventory(db, product_id=product.id, warehouse_id=warehouse.id)
     available = hold_service.available_qty(inv) if inv is not None else Decimal("0")
@@ -527,7 +545,10 @@ def stock_out(
     from app.services import notification_service
     from app.services.stock_alert_service import sync_alert_for_inventory
 
-    sync_result, alert = sync_alert_for_inventory(db, product, warehouse, after)
+    available_after = hold_service.available_qty(inv)
+    sync_result, alert = sync_alert_for_inventory(
+        db, product, warehouse, available_after
+    )
     created = notification_service.notify_stock_line(
         db,
         event_type=NotificationEventType.STOCK_OUT,
@@ -543,7 +564,7 @@ def stock_out(
         alert=alert,
         product=product,
         warehouse=warehouse,
-        current_stock=after,
+        current_stock=available_after,
         reference_number=ref,
     )
     if sync_result == AlertSyncResult.CREATED:
@@ -589,6 +610,7 @@ def adjust_stock(
         sku=payload.sku,
         require_active=True,
     )
+    _validate_qty_for_unit(product, payload.quantity_delta)
 
     # Positive delta may create a new inventory row; negative needs existing stock.
     if payload.quantity_delta > 0:
@@ -645,7 +667,10 @@ def adjust_stock(
     from app.services import notification_service
     from app.services.stock_alert_service import sync_alert_for_inventory
 
-    sync_result, alert = sync_alert_for_inventory(db, product, warehouse, after)
+    available_after = hold_service.available_qty(inv)
+    sync_result, alert = sync_alert_for_inventory(
+        db, product, warehouse, available_after
+    )
     created = notification_service.notify_stock_line(
         db,
         event_type=NotificationEventType.STOCK_ADJUST,
@@ -661,7 +686,7 @@ def adjust_stock(
         alert=alert,
         product=product,
         warehouse=warehouse,
-        current_stock=after,
+        current_stock=available_after,
         reference_number=ref,
     )
     if sync_result == AlertSyncResult.CREATED:
@@ -754,6 +779,7 @@ def create_transfer(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Duplicate product in transfer items: {product.sku}.",
             )
+        _validate_qty_for_unit(product, item.quantity)
         seen.add(product.id)
         resolved.append((product, item.quantity))
 
@@ -886,14 +912,26 @@ def create_transfer(
         from app.models.constants import AlertSyncResult
         from app.services.stock_alert_service import sync_alert_for_inventory
 
+        avail_src = hold_service.available_qty(source_inv)
+        avail_dest = hold_service.available_qty(dest_inv)
         src_result, src_alert = sync_alert_for_inventory(
-            db, product, source, after_src
+            db, product, source, avail_src
         )
         dest_result, dest_alert = sync_alert_for_inventory(
-            db, product, dest, after_dest
+            db, product, dest, avail_dest
         )
         line_alert_outcomes.append(
-            (product, source, dest, after_src, after_dest, src_result, src_alert, dest_result, dest_alert)
+            (
+                product,
+                source,
+                dest,
+                avail_src,
+                avail_dest,
+                src_result,
+                src_alert,
+                dest_result,
+                dest_alert,
+            )
         )
 
     from app.realtime.socket import emit_notifications_after_commit

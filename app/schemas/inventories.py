@@ -72,7 +72,10 @@ class StockInRequest(BaseModel):
         gt=0,
         max_digits=14,
         decimal_places=3,
-        description="Quantity to add (must be > 0).",
+        description=(
+            "Quantity to add (must be > 0). "
+            "For UNIT products, must be a whole number."
+        ),
     )
     notes: str | None = Field(
         default=None,
@@ -147,8 +150,11 @@ class StockAdjustRequest(BaseModel):
     quantity_delta: Decimal = Field(
         max_digits=14,
         decimal_places=3,
-        description="Signed change (+ add / − remove). Must not be zero.",
-        examples=["-2.5"],
+        description=(
+            "Signed change (+ add / − remove). Must not be zero. "
+            "For UNIT products, must be a whole number."
+        ),
+        examples=["-2"],
     )
     reason: str = Field(
         min_length=1,
@@ -213,7 +219,10 @@ class TransferItemRequest(BaseModel):
         gt=0,
         max_digits=14,
         decimal_places=3,
-        description="Quantity to move (must be > 0).",
+        description=(
+            "Quantity to move (must be > 0). "
+            "For UNIT products, must be a whole number."
+        ),
     )
 
     @field_validator("sku")

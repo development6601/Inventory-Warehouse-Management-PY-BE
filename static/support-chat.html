@@ -4,20 +4,18 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Support · Inventory Works</title>
-  <link rel="stylesheet" href="css/styles.css?v=34" />
-  <link rel="stylesheet" href="css/support-chat.css?v=34" />
+  <link rel="stylesheet" href="css/support-chat.css?v=36" />
 </head>
-<body data-page="support-chat" data-sc-theme="day">
+<body data-page="support-chat">
   <div id="page">
     <div class="sc-shell">
       <header class="sc-top">
         <div>
           <h1>Support desk</h1>
-          <p id="scopeHint">Warehouse-scoped human chat · live over Socket.IO</p>
+          <p id="scopeHint">One private thread per customer and warehouse</p>
         </div>
         <div class="sc-top-actions">
           <span class="sc-live" id="liveDot">Connecting…</span>
-          <button type="button" class="sc-btn ghost" id="btnTheme" title="Switch theme">Night</button>
           <button type="button" class="sc-btn soft" id="btnRefresh">Refresh</button>
         </div>
       </header>
@@ -82,7 +80,7 @@
     </div>
   </div>
 
-  <script src="js/api.js?v=34"></script>
+  <script src="js/api.js?v=36"></script>
   <script>
     window.onIwReady = async function () {
       const {
@@ -114,11 +112,10 @@
       const preferChatId = params.get("chat_id") || "";
       const layout = $("chatLayout");
       const isPhone = () => window.matchMedia("(max-width: 719px)").matches;
-
-      const savedTheme = localStorage.getItem("iw_support_theme");
-      if (savedTheme === "night" || savedTheme === "day") {
-        document.body.dataset.scTheme = savedTheme;
-        $("btnTheme").textContent = savedTheme === "night" ? "Day" : "Night";
+      try {
+        localStorage.removeItem("iw_support_theme");
+      } catch (_) {
+        /* ignore */
       }
 
       $("scopeHint").textContent = customer
@@ -458,12 +455,6 @@
         $("messageBody").focus();
       }
 
-      onClick("btnTheme", () => {
-        const next = document.body.dataset.scTheme === "night" ? "day" : "night";
-        document.body.dataset.scTheme = next;
-        localStorage.setItem("iw_support_theme", next);
-        $("btnTheme").textContent = next === "night" ? "Day" : "Night";
-      });
       onClick("btnBack", showList);
       onClick("btnRefresh", async () => {
         await loadChats();
@@ -531,6 +522,6 @@
       });
     };
   </script>
-  <script src="js/app.js?v=34"></script>
+  <script src="js/app.js?v=36"></script>
 </body>
 </html>

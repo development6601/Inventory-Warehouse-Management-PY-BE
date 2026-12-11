@@ -43,6 +43,10 @@ def list_chats(
     db: Annotated[Session, Depends(get_db)],
     current: Annotated[CurrentUser, Depends(get_current_user)],
     warehouse_id: Annotated[UUID | None, Query()] = None,
+    q: Annotated[
+        str | None,
+        Query(max_length=255, description="Search customer name/email or warehouse"),
+    ] = None,
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
 ):
@@ -50,6 +54,7 @@ def list_chats(
         db,
         current,
         warehouse_id=warehouse_id,
+        q=q,
         page=page,
         page_size=page_size,
     )

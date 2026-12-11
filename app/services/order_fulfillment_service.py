@@ -85,7 +85,10 @@ def deduct_stock_for_paid_order(
             reason=order.order_number,
         )
 
-        sync_result, alert = sync_alert_for_inventory(db, product, warehouse, after)
+        available_after = hold_service.available_qty(inv)
+        sync_result, alert = sync_alert_for_inventory(
+            db, product, warehouse, available_after
+        )
         created.extend(
             notification_service.notify_stock_line(
                 db,
@@ -103,7 +106,7 @@ def deduct_stock_for_paid_order(
             alert=alert,
             product=product,
             warehouse=warehouse,
-            current_stock=after,
+            current_stock=available_after,
             reference_number=reference,
         )
         if sync_result == AlertSyncResult.CREATED:

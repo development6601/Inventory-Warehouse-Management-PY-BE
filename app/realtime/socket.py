@@ -16,6 +16,7 @@ from jwt import PyJWTError
 from sqlalchemy import select
 from sqlalchemy.orm import joinedload
 
+from app.core.config import settings
 from app.core.security import decode_access_token
 from app.database.connection import SessionLocal
 from app.models import Notification, User, UserWarehouse
@@ -25,7 +26,7 @@ logger = logging.getLogger(__name__)
 
 sio = socketio.AsyncServer(
     async_mode="asgi",
-    cors_allowed_origins="*",
+    cors_allowed_origins=settings.socket_cors_origins,
     logger=False,
     engineio_logger=False,
 )
