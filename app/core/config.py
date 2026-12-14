@@ -39,6 +39,10 @@ class Settings(BaseSettings):
     # Optional extra Socket.IO browser origins (comma-separated), e.g. Render URL.
     cors_origins: str | None = None
 
+    # Redis for response caching (local: redis://127.0.0.1:6379/0). Optional —
+    # if unset or unreachable, APIs fall back to Postgres only.
+    redis_url: str | None = None
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",

@@ -261,6 +261,7 @@ Token defaults (also on Render Dashboard):
 - Email (forgot-password): `RESEND_API_KEY`, `EMAIL_FROM`, `FRONTEND_URL`, `PASSWORD_RESET_EXPIRE_MINUTES` (see `.env.example`)
 - Socket.IO browser origins: localhost test ports are always allowed; set `FRONTEND_URL` and/or `CORS_ORIGINS` to the live host (e.g. Render URL) so `/static` chat connects in production
 - Images (product create/add + CSV import): `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` — files or sheet URLs are re-hosted on Cloudinary; only CDN URLs are stored in DB
+- Redis response cache (optional locally): `REDIS_URL=redis://127.0.0.1:6379/0` — caches store warehouses/catalog, units, and report summary; stock/product/warehouse/fulfilment writes invalidate. If unset or Redis is down, APIs still serve from Postgres. Example: `docker run -d -p 6379:6379 redis:7-alpine`
 
 Shared Render Postgres is often used from local `.env` — migrate/seed updates that DB. Be careful with deletes.
 

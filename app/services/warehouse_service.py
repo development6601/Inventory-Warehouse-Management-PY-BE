@@ -97,6 +97,9 @@ def create_warehouse(db: Session, payload: WarehouseCreateRequest) -> WarehouseR
     db.add(warehouse)
     db.commit()
     db.refresh(warehouse)
+    from app.core.cache import invalidate_after_warehouse_change
+
+    invalidate_after_warehouse_change(warehouse.id)
     return _to_warehouse_response(db, warehouse)
 
 
@@ -209,6 +212,9 @@ def update_warehouse(
     db.add(warehouse)
     db.commit()
     db.refresh(warehouse)
+    from app.core.cache import invalidate_after_warehouse_change
+
+    invalidate_after_warehouse_change(warehouse.id)
     return _to_warehouse_response(db, warehouse)
 
 
@@ -227,6 +233,9 @@ def set_warehouse_status(
     db.add(warehouse)
     db.commit()
     db.refresh(warehouse)
+    from app.core.cache import invalidate_after_warehouse_change
+
+    invalidate_after_warehouse_change(warehouse.id)
     return _to_warehouse_response(db, warehouse)
 
 

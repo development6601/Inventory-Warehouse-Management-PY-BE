@@ -118,6 +118,9 @@ def deduct_stock_for_paid_order(
     order.stock_deduct_error = None
     db.add(order)
     db.flush()
+    from app.core.cache import invalidate_after_stock_change
+
+    invalidate_after_stock_change(order.warehouse_id)
     return created, updated
 
 

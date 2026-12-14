@@ -314,6 +314,9 @@ def create_product(
 
     if commit:
         db.commit()
+        from app.core.cache import invalidate_after_product_change
+
+        invalidate_after_product_change()
     else:
         db.flush()
     return _to_product_response(_get_product_or_404(db, product.id))
@@ -483,6 +486,9 @@ def update_product(
     else:
         updated_notifs = []
     db.commit()
+    from app.core.cache import invalidate_after_product_change
+
+    invalidate_after_product_change()
     if created_notifs or updated_notifs:
         from app.realtime.socket import emit_notifications_after_commit
 
@@ -502,6 +508,9 @@ def set_product_status(
     product.is_active = is_active
     db.add(product)
     db.commit()
+    from app.core.cache import invalidate_after_product_change
+
+    invalidate_after_product_change()
     return _to_product_response(_get_product_or_404(db, product_id))
 
 
@@ -516,6 +525,9 @@ def delete_product(
 
     db.delete(product)
     db.commit()
+    from app.core.cache import invalidate_after_product_change
+
+    invalidate_after_product_change()
     return ProductDeleteResponse(
         message="Product deleted successfully.",
         id=product_id,
@@ -571,6 +583,9 @@ def add_product_images(
         db.add(created[0])
 
     db.commit()
+    from app.core.cache import invalidate_after_product_change
+
+    invalidate_after_product_change()
     refreshed = _get_product_or_404(db, product_id)
     return ProductImageMutationResponse(
         message="Image(s) added successfully.",
@@ -618,6 +633,9 @@ def delete_product_image(
         db.add(remaining[0])
 
     db.commit()
+    from app.core.cache import invalidate_after_product_change
+
+    invalidate_after_product_change()
 
     # Best-effort cloud cleanup after DB commit.
     public_id = cloudinary_service.public_id_from_url(image_url)
@@ -651,6 +669,9 @@ def set_primary_image(
         db.add(image)
 
     db.commit()
+    from app.core.cache import invalidate_after_product_change
+
+    invalidate_after_product_change()
     refreshed = _get_product_or_404(db, product_id)
     return ProductImageMutationResponse(
         message="Primary image updated.",

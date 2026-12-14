@@ -40,6 +40,13 @@ from app.services.inventory_service import _get_warehouse_by_code
 
 
 def summary_report(db: Session) -> ReportSummaryResponse:
+    from app.core import cache as redis_cache
+
+    cache_key = redis_cache.key_report_summary()
+    cached = redis_cache.cache_get(cache_key)
+    if cached is not None:
+        return ReportSummaryResponse.model_validate(cached)
+
     products_active = db.scalar(
         select(func.count()).select_from(Product).where(Product.is_active.is_(True))
     ) or 0
@@ -71,12 +78,18 @@ def summary_report(db: Session) -> ReportSummaryResponse:
             Warehouse.is_active.is_(True),
         )
     ) or 0
-    return ReportSummaryResponse(
+    response = ReportSummaryResponse(
         products_active=int(products_active),
         warehouses_active=int(warehouses_active),
         low_stock_rows=int(low_stock_rows),
         active_alerts=int(active_alerts),
     )
+    redis_cache.cache_set(
+        cache_key,
+        response.model_dump(mode="json"),
+        redis_cache.TTL_REPORT_SUMMARY,
+    )
+    return response
 
 
 def valuation_report(

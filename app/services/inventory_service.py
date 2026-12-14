@@ -484,6 +484,9 @@ def stock_in(
         response_body=response.model_dump(mode="json"),
     )
     db.commit()
+    from app.core.cache import invalidate_after_stock_change
+
+    invalidate_after_stock_change(warehouse.id)
     emit_notifications_after_commit(created)
     emit_notifications_after_commit(updated, event="notification_updated")
     return response
@@ -589,6 +592,9 @@ def stock_out(
         response_body=response.model_dump(mode="json"),
     )
     db.commit()
+    from app.core.cache import invalidate_after_stock_change
+
+    invalidate_after_stock_change(warehouse.id)
     emit_notifications_after_commit(created)
     emit_notifications_after_commit(updated, event="notification_updated")
     return response
@@ -711,6 +717,9 @@ def adjust_stock(
         response_body=response.model_dump(mode="json"),
     )
     db.commit()
+    from app.core.cache import invalidate_after_stock_change
+
+    invalidate_after_stock_change(warehouse.id)
     emit_notifications_after_commit(created)
     emit_notifications_after_commit(updated, event="notification_updated")
     return response
@@ -1005,6 +1014,9 @@ def create_transfer(
         response_body=response.model_dump(mode="json"),
     )
     db.commit()
+    from app.core.cache import invalidate_after_stock_change
+
+    invalidate_after_stock_change(source.id, dest.id)
     emit_notifications_after_commit(created)
     emit_notifications_after_commit(updated, event="notification_updated")
     return response

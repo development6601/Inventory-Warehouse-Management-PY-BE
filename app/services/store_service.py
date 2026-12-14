@@ -131,12 +131,25 @@ def find_sellable(
 
 
 def list_warehouses(db: Session) -> StoreWarehouseListResponse:
+    from app.core import cache as redis_cache
+
+    cache_key = redis_cache.key_store_warehouses()
+    cached = redis_cache.cache_get(cache_key)
+    if cached is not None:
+        return StoreWarehouseListResponse.model_validate(cached)
+
     rows = db.scalars(
         select(Warehouse)
         .where(Warehouse.is_active.is_(True))
         .order_by(Warehouse.warehouse_code, Warehouse.name)
     ).all()
-    return StoreWarehouseListResponse(items=[_to_warehouse_item(w) for w in rows])
+    response = StoreWarehouseListResponse(items=[_to_warehouse_item(w) for w in rows])
+    redis_cache.cache_set(
+        cache_key,
+        response.model_dump(mode="json"),
+        redis_cache.TTL_STORE_WAREHOUSES,
+    )
+    return response
 
 
 def select_warehouse(
@@ -235,6 +248,22 @@ def list_products(
     lazy_expire_unpaid_orders(db)
     warehouse = _resolve_catalog_warehouse(db, current, warehouse_id)
 
+    page = max(page, 1)
+    page_size = min(max(page_size, 1), 100)
+
+    from app.core import cache as redis_cache
+
+    cache_key = redis_cache.key_store_catalog(
+        warehouse.id,
+        page=page,
+        page_size=page_size,
+        q=q,
+        category_id=category_id,
+    )
+    cached = redis_cache.cache_get(cache_key)
+    if cached is not None:
+        return StoreProductListResponse.model_validate(cached)
+
     filters = sellable_filters(warehouse.id)
     if q:
         pattern = f"%{q.strip()}%"
@@ -256,8 +285,6 @@ def list_products(
         or 0
     )
 
-    page = max(page, 1)
-    page_size = min(max(page_size, 1), 100)
     rows = (
         db.execute(
             select(Product, Inventory)
@@ -271,7 +298,7 @@ def list_products(
         .unique()
         .all()
     )
-    return StoreProductListResponse(
+    response = StoreProductListResponse(
         warehouse_id=warehouse.id,
         warehouse_code=warehouse.warehouse_code,
         warehouse_name=warehouse.name,
@@ -280,6 +307,12 @@ def list_products(
         page=page,
         page_size=page_size,
     )
+    redis_cache.cache_set(
+        cache_key,
+        response.model_dump(mode="json"),
+        redis_cache.TTL_STORE_CATALOG,
+    )
+    return response
 
 
 def get_product(
