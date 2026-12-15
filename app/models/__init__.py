@@ -20,8 +20,10 @@ from app.models.customer import Customer
 from app.models.idempotency_key import IdempotencyKey
 from app.models.inventory import Inventory
 from app.models.inventory_transaction import InventoryTransaction
+from app.models.monthly_sales import MonthlySales
 from app.models.notification import Notification
 from app.models.order import Order, OrderHoldLine, OrderItem
+from app.models.scheduled_task import ScheduledTask
 from app.models.password_reset_token import PasswordResetToken
 from app.models.payment import Payment, PaymentRefund, StripeWebhookEvent
 from app.models.permission import Permission
@@ -50,8 +52,10 @@ __all__ = [
     "Inventory",
     "InventoryTransaction",
     "InventoryTransactionType",
+    "MonthlySales",
     "Notification",
     "Order",
+    "ScheduledTask",
     "OrderHoldLine",
     "OrderItem",
     "OrderStatus",

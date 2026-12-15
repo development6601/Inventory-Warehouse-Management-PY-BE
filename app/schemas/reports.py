@@ -107,3 +107,30 @@ class MovementReportResponse(BaseModel):
     total: int
     page: int
     page_size: int
+
+
+class MonthlySalesPeriodItem(BaseModel):
+    period: str
+    generated_at: datetime
+    line_count: int
+
+
+class MonthlySalesPeriodsResponse(BaseModel):
+    periods: list[MonthlySalesPeriodItem]
+    total: int
+
+
+class MonthlySalesLineItem(BaseModel):
+    sku: str
+    product_name: str
+    unit_code: str
+    quantity_sold: Decimal
+
+
+class MonthlySalesDetailResponse(BaseModel):
+    period: str
+    generated_at: datetime
+    items: list[MonthlySalesLineItem]
+    total: int
+    page: int
+    page_size: int

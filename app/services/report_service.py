@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session, joinedload
 from app.models import (
     Inventory,
     InventoryTransaction,
+    MonthlySales,
     Product,
     StockAlert,
     Warehouse,
@@ -25,6 +26,10 @@ from app.models.constants import AlertStatus, InventoryTransactionType, Transfer
 from app.schemas.reports import (
     LowStockReportItem,
     LowStockReportResponse,
+    MonthlySalesDetailResponse,
+    MonthlySalesLineItem,
+    MonthlySalesPeriodItem,
+    MonthlySalesPeriodsResponse,
     MovementReportFilters,
     MovementReportItem,
     MovementReportResponse,
@@ -411,6 +416,89 @@ def movements_report(
             for tx in page_rows
         ],
         total=total,
+        page=page,
+        page_size=page_size,
+    )
+
+
+def monthly_sales_report(
+    db: Session,
+    *,
+    period: str | None = None,
+    page: int = 1,
+    page_size: int = 20,
+) -> MonthlySalesPeriodsResponse | MonthlySalesDetailResponse:
+    """Admin monthly sales snapshot.
+
+    No period → list available months. With period → product lines for that month.
+    """
+    if period is None or not period.strip():
+        rows = db.execute(
+            select(
+                MonthlySales.period,
+                func.max(MonthlySales.generated_at),
+                func.count(),
+            )
+            .group_by(MonthlySales.period)
+            .order_by(MonthlySales.period.desc())
+        ).all()
+        periods = [
+            MonthlySalesPeriodItem(
+                period=p,
+                generated_at=generated_at,
+                line_count=int(cnt),
+            )
+            for p, generated_at, cnt in rows
+        ]
+        return MonthlySalesPeriodsResponse(periods=periods, total=len(periods))
+
+    cleaned = period.strip()
+    if len(cleaned) != 7 or cleaned[4] != "-":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="period must be YYYY-MM (e.g. 2026-11).",
+        )
+
+    total = db.scalar(
+        select(func.count()).select_from(MonthlySales).where(
+            MonthlySales.period == cleaned
+        )
+    ) or 0
+    if total == 0:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No monthly sales snapshot for period {cleaned}.",
+        )
+
+    page = max(page, 1)
+    page_size = min(max(page_size, 1), 100)
+    offset = (page - 1) * page_size
+    generated_at = db.scalar(
+        select(func.max(MonthlySales.generated_at)).where(
+            MonthlySales.period == cleaned
+        )
+    )
+    assert generated_at is not None
+    lines = db.scalars(
+        select(MonthlySales)
+        .where(MonthlySales.period == cleaned)
+        .order_by(MonthlySales.sku)
+        .offset(offset)
+        .limit(page_size)
+    ).all()
+    return MonthlySalesDetailResponse(
+        period=cleaned,
+        generated_at=generated_at,
+        items=[
+            MonthlySalesLineItem(
+                sku=row.sku,
+                product_name=row.product_name,
+                unit_code=row.unit_code,
+                quantity_sold=row.quantity_sold,
+            )
+            for row in lines
+        ],
+        total=int(total),
         page=page,
         page_size=page_size,
     )

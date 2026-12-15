@@ -30,9 +30,13 @@ _FRONTEND_DIR = _ROOT / "frontend"
 async def lifespan(_app: FastAPI):
     # Sync inventory routes run in a threadpool; they need this loop to emit Socket.IO.
     bind_event_loop(asyncio.get_running_loop())
+    from app.services.scheduler_service import start_scheduler, stop_scheduler
+
+    start_scheduler()
     try:
         yield
     finally:
+        stop_scheduler()
         bind_event_loop(None)
 
 

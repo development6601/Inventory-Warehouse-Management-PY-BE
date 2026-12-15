@@ -11,6 +11,8 @@ from app.core.deps import CurrentUser, require_permission
 from app.database.connection import get_db
 from app.schemas.reports import (
     LowStockReportResponse,
+    MonthlySalesDetailResponse,
+    MonthlySalesPeriodsResponse,
     MovementReportResponse,
     ReportSummaryResponse,
     ValuationReportResponse,
@@ -112,6 +114,36 @@ def report_movements(
         product_id=product_id,
         transaction_type=transaction_type,
         q=q,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.get(
+    "/monthly-sales",
+    response_model=MonthlySalesPeriodsResponse | MonthlySalesDetailResponse,
+    summary="Monthly sales snapshots",
+    description=(
+        "Admin only. Without `period`, lists available YYYY-MM snapshots. "
+        "With `period`, returns company-wide product quantities sold that month."
+    ),
+)
+def report_monthly_sales(
+    db: Annotated[Session, Depends(get_db)],
+    current: Annotated[
+        CurrentUser, Depends(require_permission("report.monthly_sales"))
+    ],
+    period: Annotated[
+        str | None,
+        Query(max_length=7, description="YYYY-MM; omit to list periods"),
+    ] = None,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 20,
+):
+    _ = current
+    return report_service.monthly_sales_report(
+        db,
+        period=period,
         page=page,
         page_size=page_size,
     )

@@ -43,6 +43,12 @@ class Settings(BaseSettings):
     # if unset or unreachable, APIs fall back to Postgres only.
     redis_url: str | None = None
 
+    # F2 server-interval scheduler (APScheduler in-process). Local-first reliable
+    # design; set SCHEDULER_ENABLED=false to disable without removing jobs.
+    scheduler_enabled: bool = True
+    # Unread SUPPORT_* notifications older than this many days are marked read.
+    support_notify_retention_days: int = 30
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",

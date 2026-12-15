@@ -151,6 +151,8 @@ class NotificationEventType:
     STOCK_ADJUST = "STOCK_ADJUST"
     STOCK_TRANSFER = "STOCK_TRANSFER"
     LOW_STOCK = "LOW_STOCK"
+    # Daily scheduled summary for Admins (F2 digest job).
+    LOW_STOCK_DIGEST = "LOW_STOCK_DIGEST"
     # Customer: own order moved (PAID / PREPARING / OUT_FOR_DELIVERY / DELIVERED / …).
     ORDER_STATUS = "ORDER_STATUS"
     # Warehouse staff: paid order ready to prepare.
@@ -166,6 +168,7 @@ class NotificationEventType:
         STOCK_ADJUST,
         STOCK_TRANSFER,
         LOW_STOCK,
+        LOW_STOCK_DIGEST,
         ORDER_STATUS,
         ORDER_NEW,
         SUPPORT_CHAT_NEW,
@@ -179,6 +182,7 @@ class NotificationEventType:
         STOCK_ADJUST: "notification.receive.stock_adjust",
         STOCK_TRANSFER: "notification.receive.stock_transfer",
         LOW_STOCK: "notification.receive.low_stock",
+        LOW_STOCK_DIGEST: "notification.receive.low_stock",
         ORDER_STATUS: "notification.receive.order_status",
         ORDER_NEW: "notification.receive.order_new",
         SUPPORT_CHAT_NEW: "notification.receive.support_chat_new",

@@ -299,9 +299,15 @@ Shared validators in `app/schemas/common.py` apply on Admin user create/update, 
 
 Checkout creates a `PENDING_PAYMENT` order, soft-holds stock (`inventories.reserved_qty` + `order_hold_lines`), commits the payment row first, then starts Stripe Checkout. Webhook confirmation consumes the hold into stock OUT. Unpaid holds expire after **30 minutes**.
 
-### Hold TTL (no Render Cron required)
+### Hold TTL + F2 server scheduler
 
-Unpaid soft holds expire after **30 minutes**. On **Render Free**, Cron Jobs are paid, so the API runs a **lazy TTL** sweep on normal traffic (store, cart, create/list/get order, pay, cancel). Expired unpaid orders are cancelled and reserved stock is released automatically.
+Unpaid soft holds expire after **30 minutes**. The **primary** path is an in-process **server-interval scheduler** (APScheduler, started with the API) that runs registered jobs from `scheduled_tasks` on a timer — hold expiry, daily low-stock Admin digest, support notification cleanup, and monthly sales snapshots. Lazy TTL on store/cart/order traffic remains only as a **safety net**.
+
+- `SCHEDULER_ENABLED=true` (default) / `false` to pause the runner
+- `SUPPORT_NOTIFY_RETENTION_DAYS=30` — unread `SUPPORT_*` inbox rows older than this are marked read (chat messages kept)
+- Admin monthly sales: `GET /api/v1/reports/monthly-sales` and `?period=YYYY-MM`
+
+On **Render Free**, the web process may sleep when idle (scheduler pauses until wake). That is a hosting limit — functionality is still implemented for always-on / local use; do not weaken jobs to API-ping triggers.
 
 Optional scripts (manual or later paid Cron) still work:
 

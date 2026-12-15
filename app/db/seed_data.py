@@ -337,6 +337,12 @@ PERMISSIONS: list[dict[str, str]] = [
         "description": "Stock movement report with date filters",
     },
     {
+        "name": "report.monthly_sales",
+        "module": "report",
+        "action": "monthly_sales",
+        "description": "Monthly company-wide sales snapshot report (Admin)",
+    },
+    {
         "name": "permission.manage",
         "module": "permission",
         "action": "manage",
