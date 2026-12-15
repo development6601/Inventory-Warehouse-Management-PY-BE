@@ -1,13 +1,15 @@
 """Redis cache helper for read-heavy API responses (F3).
 
-If REDIS_URL is unset or Redis is unreachable, all helpers no-op / miss so the
-API still serves from Postgres. Local Task-1 verification expects Redis running.
+If REDIS_URL is unset, caching stays disabled for the process (no reconnect
+attempts). If Redis is unreachable or a command fails, helpers no-op / miss
+and retry connecting after a short cooldown so the API still serves Postgres.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import time
 from typing import Any
 from uuid import UUID
 
@@ -16,7 +18,11 @@ from app.core.config import settings
 logger = logging.getLogger(__name__)
 
 _client = None
-_client_failed = False
+# True only when REDIS_URL is empty — never retry connecting.
+_redis_disabled = False
+# Monotonic timestamp of last connect/command failure; None when healthy.
+_last_failure_at: float | None = None
+_RETRY_COOLDOWN_SECONDS = 30.0
 
 # Key prefixes / TTLs (seconds)
 PREFIX_STORE_WAREHOUSES = "store:warehouses:v1"
@@ -30,17 +36,36 @@ TTL_UNITS = 300
 TTL_REPORT_SUMMARY = 60
 
 
+def _mark_redis_failure(exc: BaseException) -> None:
+    """Drop the client and start the reconnect cooldown. Never raises."""
+    global _client, _last_failure_at
+    _client = None
+    _last_failure_at = time.monotonic()
+    logger.warning(
+        "Redis unavailable (%s); caching paused for %s seconds.",
+        exc,
+        int(_RETRY_COOLDOWN_SECONDS),
+    )
+
+
 def _get_client():
-    """Lazy Redis client; None when disabled or connection failed."""
-    global _client, _client_failed
-    if _client_failed:
+    """Lazy Redis client; None when disabled, cooling down, or connect failed."""
+    global _client, _redis_disabled, _last_failure_at
+    if _redis_disabled:
         return None
     if _client is not None:
         return _client
+
     url = (settings.redis_url or "").strip()
     if not url:
-        _client_failed = True
+        _redis_disabled = True
         return None
+
+    if _last_failure_at is not None:
+        elapsed = time.monotonic() - _last_failure_at
+        if elapsed < _RETRY_COOLDOWN_SECONDS:
+            return None
+
     try:
         import redis
 
@@ -51,11 +76,12 @@ def _get_client():
             socket_timeout=1.5,
         )
         client.ping()
+        logger.info("Redis connection successful.")
         _client = client
+        _last_failure_at = None
         return _client
     except Exception as exc:  # noqa: BLE001 — degrade gracefully
-        logger.warning("Redis unavailable (%s); caching disabled.", exc)
-        _client_failed = True
+        _mark_redis_failure(exc)
         return None
 
 
@@ -67,10 +93,13 @@ def cache_get(key: str) -> Any | None:
     try:
         raw = client.get(key)
         if raw is None:
+            logger.info("CACHE MISS: %s", key)
             return None
+        logger.info("CACHE HIT: %s", key)
         return json.loads(raw)
     except Exception as exc:  # noqa: BLE001
         logger.warning("cache_get failed for %s: %s", key, exc)
+        _mark_redis_failure(exc)
         return None
 
 
@@ -81,9 +110,12 @@ def cache_set(key: str, value: Any, ttl_seconds: int) -> None:
         return
     try:
         payload = json.dumps(value, default=str)
-        client.setex(key, max(int(ttl_seconds), 1), payload)
+        ttl = max(int(ttl_seconds), 1)
+        client.setex(key, ttl, payload)
+        logger.info("CACHE SET: %s (TTL: %s seconds)", key, ttl)
     except Exception as exc:  # noqa: BLE001
         logger.warning("cache_set failed for %s: %s", key, exc)
+        _mark_redis_failure(exc)
 
 
 def cache_delete(key: str) -> None:
@@ -94,6 +126,7 @@ def cache_delete(key: str) -> None:
         client.delete(key)
     except Exception as exc:  # noqa: BLE001
         logger.warning("cache_delete failed for %s: %s", key, exc)
+        _mark_redis_failure(exc)
 
 
 def cache_delete_prefix(prefix: str) -> None:
@@ -112,6 +145,7 @@ def cache_delete_prefix(prefix: str) -> None:
                 break
     except Exception as exc:  # noqa: BLE001
         logger.warning("cache_delete_prefix failed for %s: %s", prefix, exc)
+        _mark_redis_failure(exc)
 
 
 # --- Key builders ---
