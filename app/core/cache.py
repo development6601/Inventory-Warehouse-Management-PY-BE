@@ -41,12 +41,6 @@ def _mark_redis_failure(exc: BaseException) -> None:
     global _client, _last_failure_at
     _client = None
     _last_failure_at = time.monotonic()
-    # print so Render Live Tail always shows temporary Redis failures.
-    print(
-        f"Redis unavailable ({exc}); caching paused for "
-        f"{int(_RETRY_COOLDOWN_SECONDS)} seconds.",
-        flush=True,
-    )
     logger.warning(
         "Redis unavailable (%s); caching paused for %s seconds.",
         exc,
@@ -82,8 +76,6 @@ def _get_client():
             socket_timeout=1.5,
         )
         client.ping()
-        # print (not logger.info): uvicorn access logs hide app INFO on Render.
-        print("Redis connection successful.", flush=True)
         _client = client
         _last_failure_at = None
         return _client
@@ -100,10 +92,7 @@ def cache_get(key: str) -> Any | None:
     try:
         raw = client.get(key)
         if raw is None:
-            # Temporary Render proof (print shows in Live Tail; logger.info does not).
-            print(f"CACHE MISS: {key}", flush=True)
             return None
-        print(f"CACHE HIT: {key}", flush=True)
         return json.loads(raw)
     except Exception as exc:  # noqa: BLE001
         logger.warning("cache_get failed for %s: %s", key, exc)
@@ -118,9 +107,7 @@ def cache_set(key: str, value: Any, ttl_seconds: int) -> None:
         return
     try:
         payload = json.dumps(value, default=str)
-        ttl = max(int(ttl_seconds), 1)
-        client.setex(key, ttl, payload)
-        print(f"CACHE SET: {key} (TTL: {ttl} seconds)", flush=True)
+        client.setex(key, max(int(ttl_seconds), 1), payload)
     except Exception as exc:  # noqa: BLE001
         logger.warning("cache_set failed for %s: %s", key, exc)
         _mark_redis_failure(exc)
